@@ -26,9 +26,9 @@ python3 -m venv .venv
 
 Open http://127.0.0.1:8765
 
-Runtime is stdlib-only; the one requirements file is
-`requirements.txt`, and it only carries pytest for the tests
-(`.venv/bin/pytest`).
+Runtime is stdlib-only, so `requirements.txt` carries no packages.
+To work on it, install `requirements-dev.txt` instead (adds pytest),
+then run `.venv/bin/pytest`.
 
 Log Analytics lags minutes behind realtime; replica counts and
 topology come from the control plane and are current. Lag is named
