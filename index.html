@@ -44,6 +44,11 @@ function fmt(line){
   if(/ sandbox_http /.test(s)){
     s=s.replace(/ duration_ms=\d+ error=-$/,'').replace(/ sandbox /,' ');
     if(!/error=/.test(s))s='<span class="dim">'+s+'</span>';}
+  // Harness shell polls its log_clears file every ~2s; that is
+  // housekeeping, not news. Shorten path, dim, let dedupe count it.
+  if(/log_clears/.test(s)){
+    s=s.replace(/args=\S+\/log_clears/,'log_clears').replace(/ duration_ms=\d+$/,'');
+    s='<span class="dim">'+s+'</span>';}
   s=s.replace(new RegExp('('+(lp.cost_pattern||'cost_usd=[0-9.]+')+')','g'),'<span class="cost">$1</span>');
   // error=- means no error; only real ERROR level or error=<value> is red.
   if(/\bERROR\b/.test(s)||/error=(?!-(\s|$))/.test(s))s='<span class="err">'+s+'</span>';
@@ -56,13 +61,31 @@ async function showLogs(kind,name,nodeId){
   const lp=(window._s&&window._s.logs)||{};
   const cost=new RegExp('('+ (lp.cost_pattern||'cost_usd=[0-9.]+') +')','g');
   const err=new RegExp(lp.error_pattern||'ERROR','i');
-  $('logs').innerHTML=rows.slice().sort((a,b)=>a.t<b.t?-1:1)
+  // Collapse consecutive repeats (same line, new timestamp) to ×N.
+  const lines=rows.slice().sort((a,b)=>a.t<b.t?-1:1)
     .map(r=>(/^\d{4}-/.test(r.log)?'':new Date(r.t).toLocaleTimeString('en-GB')+' ')+fmt(r.log))
-    .filter(Boolean).join('\n')||'no rows in 12h';
+    .filter(Boolean);
+  const collapsed=[];
+  for(const l of lines){
+    const key=l.replace(/^\d{2}:\d{2}:\d{2} /,'');
+    const prev=collapsed[collapsed.length-1];
+    if(prev&&prev.key===key)prev.n++;
+    else collapsed.push({key,html:l,n:1});}
+  $('logs').innerHTML=collapsed.map(c=>c.html+(c.n>1?' <span class="dim">×'+c.n+'</span>':''))
+    .join('\n')||'no rows in 12h';
+  window._lastLive=null;
   if(nodeId){liveES=new EventSource('/events/logs?node='+encodeURIComponent(nodeId));
     liveES.onmessage=e=>{const d=JSON.parse(e.data);const f=fmt(d.line);
       if(!f)return;
-      $('logs').innerHTML+='\n<span class="cost">live</span> '+f;
+      const key=f.replace(/^\d{2}:\d{2}:\d{2} /,'');
+      const last=window._lastLive;
+      if(last&&last.key===key){last.n++;
+        last.el.innerHTML='<span class="cost">live</span> '+f+' <span class="dim">×'+last.n+'</span>';}
+      else{const el=document.createElement('span');
+        el.innerHTML='<span class="cost">live</span> '+f;
+        $('logs').appendChild(document.createTextNode('\n'));
+        $('logs').appendChild(el);
+        window._lastLive={key,n:1,el};}
       $('logs').scrollTop=$('logs').scrollHeight;};}}
 function drawEdges(s){
   const svg=$('edges'),topo=$('topo').getBoundingClientRect();
