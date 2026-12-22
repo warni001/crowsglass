@@ -1,2 +1,2 @@
--r requirements.txt
+# App runtime is stdlib Python only (3.11+); pytest is for tests.
 pytest==9.2.0
