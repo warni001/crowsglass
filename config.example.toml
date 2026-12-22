@@ -24,7 +24,7 @@ ref = "your-reconcile-job"
 
 [[roles]]
 id = "planner"
-model = "Sol max"
+model = "Luna max"
 [[roles]]
 id = "builder"
 model = "Luna max"
