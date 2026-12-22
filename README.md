@@ -19,7 +19,8 @@ subscription holding your crew (`az login`).
 git clone https://github.com/warni001/crowsglass.git
 cd crowsglass
 cp config.example.toml config.toml   # fill in your deployment
-python3 app.py
+python3 -m venv .venv
+.venv/bin/python app.py
 ```
 
 Open http://127.0.0.1:8765
