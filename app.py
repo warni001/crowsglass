@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Crew visualizer: config-driven, asyncio bus, SSE push. Stdlib only.
 Run on viewer's Mac: python3 app.py [port]  (needs az logged in)"""
-import asyncio, json, re, shutil, subprocess, sys, tomllib, traceback
+import asyncio, json, os, re, shutil, subprocess, sys, tomllib, traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from bus import Bus
@@ -136,16 +136,36 @@ def parse_stream_line(line):
 
 async def stream_node(node):
     """Tail one app's live log stream; publish lines to bus topic log:<id>.
-    No replica -> az errors and exits; retry on poll cadence."""
+
+    Viewer must not perturb the viewed: never attach to a node with
+    zero replicas (no waking it, no holding it awake), and detach
+    when it scales to zero. PYTHONUNBUFFERED or az buffers its
+    stdout into the pipe and 'live' lines arrive in clumps or never.
+    """
     p = CFG["platform"]; nid = node["id"]
     buf = live_buffers.setdefault(nid, [])
+    poll = CFG["platform"].get("poll_seconds", 15)
     while True:
+        if not (latest_state.get("nodes", {}).get(nid, {}).get("replicas") or 0) > 0:
+            await asyncio.sleep(poll)
+            continue
         try:
             proc = await asyncio.create_subprocess_exec(
                 AZ, "containerapp", "logs", "show", "-g", p["resource_group"],
                 "-n", node["ref"], "--follow", "--tail", "50",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            async for raw in proc.stdout:
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                env={**os.environ, "PYTHONUNBUFFERED": "1"})
+            while True:
+                try:
+                    raw = await asyncio.wait_for(proc.stdout.readline(), poll)
+                except asyncio.TimeoutError:
+                    if not (latest_state.get("nodes", {}).get(nid, {})
+                            .get("replicas") or 0) > 0:
+                        proc.kill()
+                        break
+                    continue
+                if not raw:
+                    break
                 line = parse_stream_line(raw.decode(errors="ignore").rstrip("\n"))
                 if not line or line.startswith("ERROR: Could not find a replica"):
                     continue
@@ -154,7 +174,7 @@ async def stream_node(node):
             await proc.wait()
         except Exception:
             pass
-        await asyncio.sleep(CFG["platform"].get("poll_seconds", 15))
+        await asyncio.sleep(poll)
 
 async def poller():
     while True:
