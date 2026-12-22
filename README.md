@@ -30,7 +30,7 @@ Runtime is stdlib-only, so `requirements.txt` is intentionally empty;
 it exists so the standard venv workflow applies unchanged. Tests:
 
 ```
-.venv/bin/pip install -r requirements-test.txt
+.venv/bin/pip install -r requirements-dev.txt
 .venv/bin/pytest
 ```
 
