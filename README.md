@@ -5,9 +5,25 @@ and roles reflecting actual instantiation, click any node for its
 internal logging formatted for readability. Present tense: what the
 agent *is doing*, not just what it did.
 
-Config-defined (`config.toml`): nodes, roles, platform, poll interval.
-Stdlib Python, asyncio event bus, SSE push, vanilla frontend.
-Runs on viewer's machine with viewer's own cloud login.
+Config-defined (`config.toml`): nodes, roles, platform, poll interval,
+edges, log patterns. Stdlib Python, asyncio event bus, SSE push,
+vanilla frontend. Runs on viewer's machine with viewer's own cloud
+login. No shipped credentials.
 
-Copy `config.example.toml` to `config.toml`, fill in your deployment.
-Run: `python3 app.py` then http://127.0.0.1:8765
+## Run
+
+Prerequisites: Python 3.11+, Azure CLI (`az`) logged in to the
+subscription holding your crew (`az login`).
+
+```
+git clone https://github.com/warni001/crowsglass.git
+cd crowsglass
+cp config.example.toml config.toml   # fill in your deployment
+python3 app.py
+```
+
+Open http://127.0.0.1:8765
+
+Log Analytics lags minutes behind realtime; replica counts and
+topology come from the control plane and are current. Lag is named
+in the UI, never silently stale.
