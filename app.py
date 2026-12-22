@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Crew visualizer: config-driven, asyncio bus, SSE push. Stdlib only.
+Run on viewer's Mac: python3 app.py [port]  (needs az logged in)"""
+import asyncio, json, re, shutil, subprocess, sys, tomllib
+from pathlib import Path
+from bus import Bus
+
+HERE = Path(__file__).parent
+_cfg_path = HERE / "config.toml"
+if not _cfg_path.exists():
+    _cfg_path = HERE / "config.example.toml"
+CFG = tomllib.loads(_cfg_path.read_text())
+AZ = shutil.which("az") or "/home/hatch/.local/bin/az"
+bus = Bus()
+latest_state = {}
+
+def az(*args):
+    r = subprocess.run([AZ, *args], capture_output=True, text=True, timeout=60)
+    return r.stdout if r.returncode == 0 else ""
+
+def fetch_state():
+    p = CFG["platform"]; out = {"nodes": {}, "roles": {r["id"]: r["model"] for r in CFG["roles"]},
+                                "stage": None, "issue": None, "admission": None}
+    for n in CFG["nodes"]:
+        if n["kind"] == "app":
+            raw = az("containerapp", "show", "-g", p["resource_group"], "-n", n["ref"], "-o", "json")
+            try:
+                d = json.loads(raw)
+                reps = az("containerapp", "replica", "list", "-g",
+                          p["resource_group"], "-n", n["ref"], "-o", "json")
+                try:
+                    nreps = len(json.loads(reps[reps.index("["):]))
+                except Exception:
+                    nreps = -1
+                out["nodes"][n["id"]] = {"kind": "app", "ref": n["ref"],
+                    "replicas": nreps,
+                    "revision": d["properties"].get("latestRevisionName")}
+            except Exception:
+                out["nodes"][n["id"]] = {"kind": "app", "ref": n["ref"], "replicas": -1}
+        else:
+            out["nodes"][n["id"]] = {"kind": n["kind"], "ref": n["ref"]}
+    raw = az("monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
+             "--analytics-query",
+             "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) "
+             "| where Log_s contains 'varsity.pipeline stage' "
+             "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 1", "-o", "tsv")
+    m = re.search(r"stage (\w+).*admission=([0-9a-f]+).*issue=(\S+)", raw)
+    if m:
+        out["stage"], out["admission"], out["issue"] = m.groups()
+    return out
+
+def fetch_logs(kind, name, minutes):
+    p = CFG["platform"]
+    where = (f"Log_s contains 'role={name}' or Log_s contains 'stage {name}'" if kind == "role"
+             else f"ContainerAppName_s == '{name}'")
+    q = (f"ContainerAppConsoleLogs_CL | where TimeGenerated > ago({minutes}m) "
+         f"| where {where} | project TimeGenerated, ContainerAppName_s, Log_s "
+         f"| order by TimeGenerated desc | take 200")
+    raw = az("monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
+             "--analytics-query", q, "-o", "json")
+    try:
+        return [{"t": r["TimeGenerated"], "app": r["ContainerAppName_s"], "log": r["Log_s"]}
+                for r in json.loads(raw)]
+    except Exception:
+        return []
+
+async def poller():
+    while True:
+        state = await asyncio.to_thread(fetch_state)
+        latest_state.update(state)
+        bus.publish("state", state)
+        await asyncio.sleep(CFG["platform"]["poll_seconds"])
+
+async def handle(reader, writer):
+    try:
+        line = await reader.readline()
+        parts = line.decode(errors="ignore").split()
+        if len(parts) < 2:
+            writer.close(); return
+        path = parts[1]
+        while True:  # drain headers
+            h = await reader.readline()
+            if h in (b"\r\n", b"\n", b""):
+                break
+        def send(code, ctype, body):
+            writer.write(f"HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\n"
+                         f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        if path == "/":
+            send(200, "text/html", (HERE / "index.html").read_bytes())
+        elif path == "/api/state":
+            send(200, "application/json", json.dumps(latest_state).encode())
+        elif path.startswith("/api/logs"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(path).query)
+            rows = await asyncio.to_thread(fetch_logs, q.get("kind", ["app"])[0],
+                                           q.get("name", [""])[0],
+                                           int(q.get("minutes", ["30"])[0]))
+            send(200, "application/json", json.dumps(rows).encode())
+        elif path == "/events":
+            writer.write(b"HTTP/1.1 200\r\nContent-Type: text/event-stream\r\n"
+                         b"Cache-Control: no-cache\r\n\r\n")
+            q = bus.subscribe("state")
+            try:
+                if latest_state:
+                    writer.write(f"data: {json.dumps(latest_state)}\n\n".encode())
+                    await writer.drain()
+                while True:
+                    ev = await q.get()
+                    writer.write(f"data: {json.dumps(ev)}\n\n".encode())
+                    await writer.drain()
+            finally:
+                bus.unsubscribe("state", q)
+        else:
+            send(404, "text/plain", b"not found")
+        await writer.drain()
+    except Exception:
+        pass
+    finally:
+        try: writer.close()
+        except Exception: pass
+
+async def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    asyncio.create_task(poller())
+    server = await asyncio.start_server(handle, "127.0.0.1", port)
+    print(f"crew-viz on http://127.0.0.1:{port}")
+    async with server:
+        await server.serve_forever()
+
+if __name__ == "__main__":
+    asyncio.run(main())

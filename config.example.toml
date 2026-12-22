@@ -1,0 +1,39 @@
+# Varsity crew deployment definition. Engine renders what config describes.
+[platform]
+adapter = "azure-container-apps"
+resource_group = "your-resource-group"
+log_workspace = "your-log-workspace-id"
+poll_seconds = 15
+
+[[nodes]]
+id = "receiver"
+kind = "app"
+ref = "your-receiver-app"
+[[nodes]]
+id = "task"
+kind = "app"
+ref = "your-task-app"
+[[nodes]]
+id = "sandbox"
+kind = "app"
+ref = "your-sandbox-app"
+[[nodes]]
+id = "reconcile"
+kind = "job"
+ref = "your-reconcile-job"
+
+[[roles]]
+id = "planner"
+model = "Sol max"
+[[roles]]
+id = "builder"
+model = "Luna max"
+[[roles]]
+id = "reviewer"
+model = "Luna max"
+[[roles]]
+id = "auditor"
+model = "Luna max"
+[[roles]]
+id = "judge"
+model = "Astra medium"
