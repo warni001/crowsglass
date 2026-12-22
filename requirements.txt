@@ -1,0 +1,2 @@
+# No runtime dependencies: stdlib Python only (3.11+).
+# This file exists so the standard venv workflow applies unchanged.
