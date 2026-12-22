@@ -2,6 +2,7 @@
 """Crew visualizer: config-driven, asyncio bus, SSE push. Stdlib only.
 Run on viewer's Mac: python3 app.py [port]  (needs az logged in)"""
 import asyncio, json, re, shutil, subprocess, sys, tomllib, traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from bus import Bus
 
@@ -14,7 +15,7 @@ AZ = shutil.which("az") or "/home/hatch/.local/bin/az"
 bus = Bus()
 live_buffers = {}  # node id -> list[str], newest last, cap 500
 live_tasks = {}
-az_error = None  # last az failure, surfaced in state; never silent
+az_errors = []  # az failures, surfaced in state; never silent
 
 def skeleton():
     """Config-defined topology, shown before the first poll lands."""
@@ -28,47 +29,60 @@ def skeleton():
 latest_state = skeleton()
 
 def az(*args):
-    global az_error
     try:
-        r = subprocess.run([AZ, *args], capture_output=True, text=True, timeout=60)
+        # stdin closed: an az prompt (e.g. extension install) must
+        # fail fast and named, never hang the poll.
+        r = subprocess.run([AZ, *args], capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        az_errors.append(f"az {' '.join(args[:3])} timed out after 60s")
+        return ""
     except OSError as e:
-        az_error = f"cannot run az ({AZ}): {e}"
+        az_errors.append(f"cannot run az ({AZ}): {e}")
         return ""
     if r.returncode != 0:
-        az_error = (r.stderr or r.stdout).strip().splitlines()[-1:] or [f"az exit {r.returncode}"]
-        az_error = az_error[0]
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        az_errors.append(lines[-1] if lines else f"az exit {r.returncode}")
         return ""
     return r.stdout
 
+def fetch_node(p, n):
+    if n["kind"] != "app":
+        return n["id"], {"kind": n["kind"], "ref": n["ref"]}
+    raw = az("containerapp", "show", "-g", p["resource_group"], "-n", n["ref"], "-o", "json")
+    try:
+        d = json.loads(raw)
+        reps = az("containerapp", "replica", "list", "-g",
+                  p["resource_group"], "-n", n["ref"], "-o", "json")
+        try:
+            nreps = len(json.loads(reps[reps.index("["):]))
+        except Exception:
+            nreps = -1
+        return n["id"], {"kind": "app", "ref": n["ref"], "replicas": nreps,
+                         "revision": d["properties"].get("latestRevisionName")}
+    except Exception:
+        return n["id"], {"kind": "app", "ref": n["ref"], "replicas": -1}
+
 def fetch_state():
-    global az_error
-    az_error = None
+    # az calls are seconds each; run them concurrently or one poll
+    # takes ~30s and the 15s cadence is fiction.
+    az_errors.clear()
     p = CFG["platform"]; out = skeleton(); out["status"] = "live"
-    for n in CFG.get("nodes", []):
-        if n["kind"] == "app":
-            raw = az("containerapp", "show", "-g", p["resource_group"], "-n", n["ref"], "-o", "json")
-            try:
-                d = json.loads(raw)
-                reps = az("containerapp", "replica", "list", "-g",
-                          p["resource_group"], "-n", n["ref"], "-o", "json")
-                try:
-                    nreps = len(json.loads(reps[reps.index("["):]))
-                except Exception:
-                    nreps = -1
-                out["nodes"][n["id"]] = {"kind": "app", "ref": n["ref"],
-                    "replicas": nreps,
-                    "revision": d["properties"].get("latestRevisionName")}
-            except Exception:
-                out["nodes"][n["id"]] = {"kind": "app", "ref": n["ref"], "replicas": -1}
-        else:
-            out["nodes"][n["id"]] = {"kind": n["kind"], "ref": n["ref"]}
     lp = CFG.get("logs", {})
-    raw = az("monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
-             "--analytics-query",
-             "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(12h) "
-             f"| where Log_s contains '{lp.get('stage_contains','stage')}' "
-             "or Log_s contains 'cost_usd=' "
-             "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 500", "-o", "json")
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        node_futs = [ex.submit(fetch_node, p, n) for n in CFG.get("nodes", [])]
+        timeline_fut = ex.submit(
+            az, "monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
+            "--analytics-query",
+            "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(12h) "
+            f"| where Log_s contains '{lp.get('stage_contains','stage')}' "
+            "or Log_s contains 'cost_usd=' "
+            "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 500",
+            "-o", "json")
+        for f in node_futs:
+            nid, node = f.result()
+            out["nodes"][nid] = node
+        raw = timeline_fut.result()
     try:
         rows = json.loads(raw)
     except Exception:
@@ -78,8 +92,7 @@ def fetch_state():
         log = r.get("Log_s", "")
         m = re.search(lp.get("stage_pattern", r"stage (\w+)"), log)
         if m and len(m.groups()) >= 3:
-            lt = log[:23]
-            stages.append({"t": r["TimeGenerated"], "lt": lt, "stage": m.group(1),
+            stages.append({"t": r["TimeGenerated"], "lt": log[:23], "stage": m.group(1),
                            "admission": m.group(2), "issue": m.group(3)})
         cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", log)
         if cm:
@@ -90,8 +103,8 @@ def fetch_state():
         out["stage"], out["admission"], out["issue"] = last["stage"], last["admission"], last["issue"]
         out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
         out["admission_cost"] = costs.get(last["admission"], 0.0)
-    if az_error:
-        out["status"] = f"az error: {az_error}"
+    if az_errors:
+        out["status"] = f"az error: {az_errors[0]}"
     return out
 
 def fetch_logs(kind, name, minutes):

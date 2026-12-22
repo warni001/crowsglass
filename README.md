@@ -13,7 +13,11 @@ login. No shipped credentials.
 ## Run
 
 Prerequisites: Python 3.11+, Azure CLI (`az`) logged in to the
-subscription holding your crew (`az login`).
+subscription holding your crew (`az login`), with the `containerapp`
+and `log-analytics` extensions installed
+(`az extension add --name containerapp --name log-analytics`).
+Without them `az` prompts to install and the poll stalls; CrowsGlass
+closes stdin so that fails fast and named in the UI instead.
 
 ```
 git clone https://github.com/warni001/crowsglass.git
