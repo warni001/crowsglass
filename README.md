@@ -20,14 +20,14 @@ git clone https://github.com/warni001/crowsglass.git
 cd crowsglass
 cp config.example.toml config.toml   # fill in your deployment
 python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pip install -r requirements.txt
 .venv/bin/python app.py
 ```
 
 Open http://127.0.0.1:8765
 
 Runtime is stdlib-only; the one requirements file is
-`requirements-dev.txt`, and it only carries pytest for the tests
+`requirements.txt`, and it only carries pytest for the tests
 (`.venv/bin/pytest`).
 
 Log Analytics lags minutes behind realtime; replica counts and
