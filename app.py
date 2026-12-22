@@ -40,14 +40,34 @@ def fetch_state():
                 out["nodes"][n["id"]] = {"kind": "app", "ref": n["ref"], "replicas": -1}
         else:
             out["nodes"][n["id"]] = {"kind": n["kind"], "ref": n["ref"]}
+    lp = CFG.get("logs", {})
     raw = az("monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
              "--analytics-query",
-             "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) "
-             f"| where Log_s contains '{CFG.get('logs',{}).get('stage_contains','stage')}' "
-             "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 1", "-o", "tsv")
-    m = re.search(CFG.get("logs", {}).get("stage_pattern", r"stage (\w+)"), raw)
-    if m:
-        out["stage"], out["admission"], out["issue"] = m.groups()
+             "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(12h) "
+             f"| where Log_s contains '{lp.get('stage_contains','stage')}' "
+             "or Log_s contains 'cost_usd=' "
+             "| project TimeGenerated, Log_s | order by TimeGenerated asc | take 500", "-o", "json")
+    try:
+        rows = json.loads(raw)
+    except Exception:
+        rows = []
+    stages, costs = [], {}
+    for r in rows:
+        log = r.get("Log_s", "")
+        m = re.search(lp.get("stage_pattern", r"stage (\w+)"), log)
+        if m and len(m.groups()) >= 3:
+            lt = log[:23]
+            stages.append({"t": r["TimeGenerated"], "lt": lt, "stage": m.group(1),
+                           "admission": m.group(2), "issue": m.group(3)})
+        cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", log)
+        if cm:
+            costs[cm.group(1)] = costs.get(cm.group(1), 0.0) + float(cm.group(2))
+    stages.sort(key=lambda s: s["lt"])
+    if stages:
+        last = stages[-1]
+        out["stage"], out["admission"], out["issue"] = last["stage"], last["admission"], last["issue"]
+        out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
+        out["admission_cost"] = costs.get(last["admission"], 0.0)
     return out
 
 def fetch_logs(kind, name, minutes):
