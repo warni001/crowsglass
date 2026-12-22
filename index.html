@@ -26,14 +26,19 @@ function fmt(line){
   let s=line.replace(/</g,'&lt;');
   // Strip identifier noise: full dates, INFO, logger prefix, 32-hex
   // and UUID ids (first 8 kept), repo-qualified issue refs.
-  s=s.replace(/^\d{4}-\d{2}-\d{2} (\d{2}:\d{2}:\d{2}),\d{3} /,'$1 ');
+  // Log timestamps are UTC; show viewer's local time.
+  s=s.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}),\d{3} /,(m,d,t)=>
+    new Date(d+'T'+t+'Z').toLocaleTimeString('en-GB')+' ');
   s=s.replace(/ INFO /,' ').replace(/ WARNING /,' WARN ');
-  s=s.replace(/ varsity\.(\w+) /,' $1 ').replace(/ varsity (marker=|receiver )/,' $1');
+  s=s.replace(/ varsity\.(\w+) /,' $1 ').replace(/ varsity /,' ');
   s=s.replace(/\bexecution=\S+ ?/g,'');
   s=s.replace(/issue=[\w.-]+\/[\w.-]+(#\d+)/g,'$1');
   s=s.replace(/\b([0-9a-f]{8})[0-9a-f]{24}\b/g,'$1…');
   s=s.replace(/\b([0-9a-f]{8})-[0-9a-f-]{27}\b/g,'$1…');
-  if(/^(client_session|connector|connections):/.test(s))s='<span class="dim">'+s+'</span>';
+  // aiohttp object-repr detail lines: the ERROR line above them
+  // already says it; drop the reprs entirely.
+  if(/^(client_session|connector|connections):/.test(s))return '';
+  if(/^(Connecting to|Successfully Connected)/.test(s))s='<span class="dim">'+s+'</span>';
   s=s.replace(new RegExp('('+(lp.cost_pattern||'cost_usd=[0-9.]+')+')','g'),'<span class="cost">$1</span>');
   if(new RegExp(lp.error_pattern||'ERROR','i').test(s))s='<span class="err">'+s+'</span>';
   return s;}
@@ -45,10 +50,13 @@ async function showLogs(kind,name,nodeId){
   const lp=(window._s&&window._s.logs)||{};
   const cost=new RegExp('('+ (lp.cost_pattern||'cost_usd=[0-9.]+') +')','g');
   const err=new RegExp(lp.error_pattern||'ERROR','i');
-  $('logs').innerHTML=rows.slice().reverse().map(r=>(/^\d{4}-/.test(r.log)?'':r.t.slice(11,19)+' ')+fmt(r.log)).join('\n')||'no rows in 12h';
+  $('logs').innerHTML=rows.slice().sort((a,b)=>a.t<b.t?-1:1)
+    .map(r=>(/^\d{4}-/.test(r.log)?'':new Date(r.t).toLocaleTimeString('en-GB')+' ')+fmt(r.log))
+    .filter(Boolean).join('\n')||'no rows in 12h';
   if(nodeId){liveES=new EventSource('/events/logs?node='+encodeURIComponent(nodeId));
-    liveES.onmessage=e=>{const d=JSON.parse(e.data);
-      $('logs').innerHTML+='\n<span class="cost">live</span> '+fmt(d.line);
+    liveES.onmessage=e=>{const d=JSON.parse(e.data);const f=fmt(d.line);
+      if(!f)return;
+      $('logs').innerHTML+='\n<span class="cost">live</span> '+f;
       $('logs').scrollTop=$('logs').scrollHeight;};}}
 function drawEdges(s){
   const svg=$('edges'),topo=$('topo').getBoundingClientRect();
@@ -69,7 +77,7 @@ function render(s){
   if(s.admission)window._adm=s.admission;
   window._s=s;
   $('stage').textContent=s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)');
-  $('timeline').textContent=(s.timeline||[]).map(x=>x.t.slice(11,19)+' '+x.stage).join('  →  ');
+  $('timeline').textContent=(s.timeline||[]).map(x=>new Date(x.t).toLocaleTimeString('en-GB')+' '+x.stage).join('  →  ');
   $('roles').innerHTML='';$('apps').innerHTML='';$('jobs').innerHTML='';
   for(const [r,m] of Object.entries(s.roles||{}))
     node($('roles'),r,r,m,s.stage===r?'live':'',()=>showLogs('role',r));
