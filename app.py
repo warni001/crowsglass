@@ -46,7 +46,7 @@ def fetch_state():
              "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(12h) "
              f"| where Log_s contains '{lp.get('stage_contains','stage')}' "
              "or Log_s contains 'cost_usd=' "
-             "| project TimeGenerated, Log_s | order by TimeGenerated asc | take 500", "-o", "json")
+             "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 500", "-o", "json")
     try:
         rows = json.loads(raw)
     except Exception:
