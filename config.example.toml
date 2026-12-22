@@ -37,3 +37,16 @@ model = "Luna max"
 [[roles]]
 id = "judge"
 model = "Astra medium"
+
+[[edges]]
+from = "receiver"
+to = "task"
+[[edges]]
+from = "task"
+to = "sandbox"
+
+[logs]
+cost_pattern = "cost_usd=[0-9.]+"
+error_pattern = "ERROR|stall|SIGTERM"
+stage_pattern = "stage (\\w+).*admission=([0-9a-f]+).*issue=(\\S+)"
+stage_contains = "varsity.pipeline stage"

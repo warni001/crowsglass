@@ -20,7 +20,8 @@ def az(*args):
 
 def fetch_state():
     p = CFG["platform"]; out = {"nodes": {}, "roles": {r["id"]: r["model"] for r in CFG["roles"]},
-                                "stage": None, "issue": None, "admission": None}
+                                "stage": None, "issue": None, "admission": None,
+                                "edges": CFG.get("edges", []), "logs": CFG.get("logs", {})}
     for n in CFG["nodes"]:
         if n["kind"] == "app":
             raw = az("containerapp", "show", "-g", p["resource_group"], "-n", n["ref"], "-o", "json")
@@ -42,9 +43,9 @@ def fetch_state():
     raw = az("monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
              "--analytics-query",
              "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) "
-             "| where Log_s contains 'varsity.pipeline stage' "
+             f"| where Log_s contains '{CFG.get('logs',{}).get('stage_contains','stage')}' "
              "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 1", "-o", "tsv")
-    m = re.search(r"stage (\w+).*admission=([0-9a-f]+).*issue=(\S+)", raw)
+    m = re.search(CFG.get("logs", {}).get("stage_pattern", r"stage (\w+)"), raw)
     if m:
         out["stage"], out["admission"], out["issue"] = m.groups()
     return out
@@ -123,7 +124,7 @@ async def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     asyncio.create_task(poller())
     server = await asyncio.start_server(handle, "127.0.0.1", port)
-    print(f"crew-viz on http://127.0.0.1:{port}")
+    print(f"CrowsGlass on http://127.0.0.1:{port}")
     async with server:
         await server.serve_forever()
 
