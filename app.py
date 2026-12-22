@@ -13,6 +13,8 @@ CFG = tomllib.loads(_cfg_path.read_text())
 AZ = shutil.which("az") or "/home/hatch/.local/bin/az"
 bus = Bus()
 latest_state = {}
+live_buffers = {}  # node id -> list[str], newest last, cap 500
+live_tasks = {}
 
 def az(*args):
     r = subprocess.run([AZ, *args], capture_output=True, text=True, timeout=60)
@@ -85,6 +87,29 @@ def fetch_logs(kind, name, minutes):
     except Exception:
         return []
 
+
+async def stream_node(node):
+    """Tail one app's live log stream; publish lines to bus topic log:<id>.
+    No replica -> az errors and exits; retry on poll cadence."""
+    p = CFG["platform"]; nid = node["id"]
+    buf = live_buffers.setdefault(nid, [])
+    while True:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                AZ, "containerapp", "logs", "show", "-g", p["resource_group"],
+                "-n", node["ref"], "--follow", "--tail", "50",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            async for raw in proc.stdout:
+                line = raw.decode(errors="ignore").rstrip("\n")
+                if not line or line.startswith("ERROR: Could not find a replica"):
+                    continue
+                buf.append(line); del buf[:-500]
+                bus.publish(f"log:{nid}", {"node": nid, "line": line})
+            await proc.wait()
+        except Exception:
+            pass
+        await asyncio.sleep(CFG["platform"]["poll_seconds"])
+
 async def poller():
     while True:
         state = await asyncio.to_thread(fetch_state)
@@ -117,6 +142,22 @@ async def handle(reader, writer):
                                            q.get("name", [""])[0],
                                            int(q.get("minutes", ["30"])[0]))
             send(200, "application/json", json.dumps(rows).encode())
+        elif path.startswith("/events/logs"):
+            from urllib.parse import urlparse, parse_qs
+            nid = parse_qs(urlparse(path).query).get("node", [""])[0]
+            writer.write(b"HTTP/1.1 200\r\nContent-Type: text/event-stream\r\n"
+                         b"Cache-Control: no-cache\r\n\r\n")
+            for line in live_buffers.get(nid, []):
+                writer.write(f"data: {json.dumps({'node': nid, 'line': line})}\n\n".encode())
+            await writer.drain()
+            q = bus.subscribe(f"log:{nid}")
+            try:
+                while True:
+                    ev = await q.get()
+                    writer.write(f"data: {json.dumps(ev)}\n\n".encode())
+                    await writer.drain()
+            finally:
+                bus.unsubscribe(f"log:{nid}", q)
         elif path == "/events":
             writer.write(b"HTTP/1.1 200\r\nContent-Type: text/event-stream\r\n"
                          b"Cache-Control: no-cache\r\n\r\n")
@@ -143,6 +184,9 @@ async def handle(reader, writer):
 async def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     asyncio.create_task(poller())
+    for n in CFG["nodes"]:
+        if n["kind"] == "app":
+            live_tasks[n["id"]] = asyncio.create_task(stream_node(n))
     server = await asyncio.start_server(handle, "127.0.0.1", port)
     print(f"CrowsGlass on http://127.0.0.1:{port}")
     async with server:

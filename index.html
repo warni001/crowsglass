@@ -18,18 +18,26 @@ async function j(u){return (await fetch(u)).json()}
 function node(parent,id,label,sub,cls,onclick){
   const d=document.createElement('div');d.className='node '+cls;d.id='node-'+id;
   d.innerHTML=label+'<small>'+sub+'</small>';d.onclick=onclick;parent.appendChild(d);}
-async function showLogs(kind,name){
-  $('logtitle').textContent='Logs — '+name+' (30m, Log Analytics lag minutes)';
+let liveES=null;
+function fmt(line){
+  const lp=(window._s&&window._s.logs)||{};
+  let s=line.replace(/</g,'&lt;');
+  s=s.replace(new RegExp('('+(lp.cost_pattern||'cost_usd=[0-9.]+')+')','g'),'<span class="cost">$1</span>');
+  if(new RegExp(lp.error_pattern||'ERROR','i').test(s))s='<span class="err">'+s+'</span>';
+  return s;}
+async function showLogs(kind,name,nodeId){
+  if(liveES){liveES.close();liveES=null;}
+  $('logtitle').textContent='Logs — '+name+' (12h history, Log Analytics lag minutes; live stream appends)';
   $('logs').textContent='loading…';
-  const rows=await j(`/api/logs?kind=${kind}&name=${encodeURIComponent(name)}&minutes=30`);
+  const rows=await j(`/api/logs?kind=${kind}&name=${encodeURIComponent(name)}&minutes=720`);
   const lp=(window._s&&window._s.logs)||{};
   const cost=new RegExp('('+ (lp.cost_pattern||'cost_usd=[0-9.]+') +')','g');
   const err=new RegExp(lp.error_pattern||'ERROR','i');
-  $('logs').innerHTML=rows.map(r=>{
-    let s=r.log.replace(/</g,'&lt;');
-    s=s.replace(cost,'<span class="cost">$1</span>');
-    if(err.test(s))s='<span class="err">'+s+'</span>';
-    return r.t.slice(11,19)+' '+s;}).join('\n')||'no rows';}
+  $('logs').innerHTML=rows.slice().reverse().map(r=>r.t.slice(11,19)+' '+fmt(r.log)).join('\n')||'no rows in 12h';
+  if(nodeId){liveES=new EventSource('/events/logs?node='+encodeURIComponent(nodeId));
+    liveES.onmessage=e=>{const d=JSON.parse(e.data);
+      $('logs').innerHTML+='\n<span class="cost">live</span> '+fmt(d.line);
+      $('logs').scrollTop=$('logs').scrollHeight;};}}
 function drawEdges(s){
   const svg=$('edges'),topo=$('topo').getBoundingClientRect();
   svg.setAttribute('viewBox',`0 0 ${topo.width} ${topo.height}`);svg.innerHTML='';
@@ -49,7 +57,7 @@ function render(s){window._s=s;
   for(const [r,m] of Object.entries(s.roles||{}))
     node($('roles'),r,r,m,s.stage===r?'live':'',()=>showLogs('role',r));
   for(const [id,v] of Object.entries(s.nodes||{}))
-    node($(v.kind==='job'?'jobs':'apps'),id,id,v.kind==='job'?'job':(v.replicas+' replica'+(v.replicas===1?'':'s')),v.replicas>0?'live':'dim',()=>showLogs('app',v.ref));
+    node($(v.kind==='job'?'jobs':'apps'),id,id,v.kind==='job'?'job':(v.replicas+' replica'+(v.replicas===1?'':'s')),v.replicas>0?'live':'dim',()=>showLogs('app',v.ref,id));
   drawEdges(s);}
 fetch('/api/state').then(r=>r.json()).then(s=>{if(s.nodes)render(s)});
 const es=new EventSource('/events');
