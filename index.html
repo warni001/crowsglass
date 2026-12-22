@@ -22,6 +22,16 @@ let liveES=null;
 function fmt(line){
   const lp=(window._s&&window._s.logs)||{};
   let s=line.replace(/</g,'&lt;');
+  // Strip identifier noise: full dates, INFO, logger prefix, 32-hex
+  // and UUID ids (first 8 kept), repo-qualified issue refs.
+  s=s.replace(/^\d{4}-\d{2}-\d{2} (\d{2}:\d{2}:\d{2}),\d{3} /,'$1 ');
+  s=s.replace(/ INFO /,' ').replace(/ WARNING /,' WARN ');
+  s=s.replace(/ varsity\.(\w+) /,' $1 ').replace(/ varsity (marker=|receiver )/,' $1');
+  s=s.replace(/\bexecution=\S+ ?/g,'');
+  s=s.replace(/issue=[\w.-]+\/[\w.-]+(#\d+)/g,'$1');
+  s=s.replace(/\b([0-9a-f]{8})[0-9a-f]{24}\b/g,'$1…');
+  s=s.replace(/\b([0-9a-f]{8})-[0-9a-f-]{27}\b/g,'$1…');
+  if(/^(client_session|connector|connections):/.test(s))s='<span class="dim">'+s+'</span>';
   s=s.replace(new RegExp('('+(lp.cost_pattern||'cost_usd=[0-9.]+')+')','g'),'<span class="cost">$1</span>');
   if(new RegExp(lp.error_pattern||'ERROR','i').test(s))s='<span class="err">'+s+'</span>';
   return s;}
@@ -33,7 +43,7 @@ async function showLogs(kind,name,nodeId){
   const lp=(window._s&&window._s.logs)||{};
   const cost=new RegExp('('+ (lp.cost_pattern||'cost_usd=[0-9.]+') +')','g');
   const err=new RegExp(lp.error_pattern||'ERROR','i');
-  $('logs').innerHTML=rows.slice().reverse().map(r=>r.t.slice(11,19)+' '+fmt(r.log)).join('\n')||'no rows in 12h';
+  $('logs').innerHTML=rows.slice().reverse().map(r=>(/^\d{4}-/.test(r.log)?'':r.t.slice(11,19)+' ')+fmt(r.log)).join('\n')||'no rows in 12h';
   if(nodeId){liveES=new EventSource('/events/logs?node='+encodeURIComponent(nodeId));
     liveES.onmessage=e=>{const d=JSON.parse(e.data);
       $('logs').innerHTML+='\n<span class="cost">live</span> '+fmt(d.line);
