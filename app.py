@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Crew visualizer: config-driven, asyncio bus, SSE push. Stdlib only.
 Run on viewer's Mac: python3 app.py [port]  (needs az logged in)"""
-import asyncio, json, re, shutil, subprocess, sys, tomllib
+import asyncio, json, re, shutil, subprocess, sys, tomllib, traceback
 from pathlib import Path
 from bus import Bus
 
@@ -12,19 +12,39 @@ if not _cfg_path.exists():
 CFG = tomllib.loads(_cfg_path.read_text())
 AZ = shutil.which("az") or "/home/hatch/.local/bin/az"
 bus = Bus()
-latest_state = {}
 live_buffers = {}  # node id -> list[str], newest last, cap 500
 live_tasks = {}
+az_error = None  # last az failure, surfaced in state; never silent
+
+def skeleton():
+    """Config-defined topology, shown before the first poll lands."""
+    return {"nodes": {n["id"]: {"kind": n["kind"], "ref": n["ref"], "replicas": None}
+                      for n in CFG.get("nodes", [])},
+            "roles": {r["id"]: r["model"] for r in CFG.get("roles", [])},
+            "stage": None, "issue": None, "admission": None,
+            "edges": CFG.get("edges", []), "logs": CFG.get("logs", {}),
+            "status": "waiting for first poll…"}
+
+latest_state = skeleton()
 
 def az(*args):
-    r = subprocess.run([AZ, *args], capture_output=True, text=True, timeout=60)
-    return r.stdout if r.returncode == 0 else ""
+    global az_error
+    try:
+        r = subprocess.run([AZ, *args], capture_output=True, text=True, timeout=60)
+    except OSError as e:
+        az_error = f"cannot run az ({AZ}): {e}"
+        return ""
+    if r.returncode != 0:
+        az_error = (r.stderr or r.stdout).strip().splitlines()[-1:] or [f"az exit {r.returncode}"]
+        az_error = az_error[0]
+        return ""
+    return r.stdout
 
 def fetch_state():
-    p = CFG["platform"]; out = {"nodes": {}, "roles": {r["id"]: r["model"] for r in CFG["roles"]},
-                                "stage": None, "issue": None, "admission": None,
-                                "edges": CFG.get("edges", []), "logs": CFG.get("logs", {})}
-    for n in CFG["nodes"]:
+    global az_error
+    az_error = None
+    p = CFG["platform"]; out = skeleton(); out["status"] = "live"
+    for n in CFG.get("nodes", []):
         if n["kind"] == "app":
             raw = az("containerapp", "show", "-g", p["resource_group"], "-n", n["ref"], "-o", "json")
             try:
@@ -70,6 +90,8 @@ def fetch_state():
         out["stage"], out["admission"], out["issue"] = last["stage"], last["admission"], last["issue"]
         out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
         out["admission_cost"] = costs.get(last["admission"], 0.0)
+    if az_error:
+        out["status"] = f"az error: {az_error}"
     return out
 
 def fetch_logs(kind, name, minutes):
@@ -119,14 +141,18 @@ async def stream_node(node):
             await proc.wait()
         except Exception:
             pass
-        await asyncio.sleep(CFG["platform"]["poll_seconds"])
+        await asyncio.sleep(CFG["platform"].get("poll_seconds", 15))
 
 async def poller():
     while True:
-        state = await asyncio.to_thread(fetch_state)
+        try:
+            state = await asyncio.to_thread(fetch_state)
+        except Exception as e:  # named in UI, never a silent empty page
+            traceback.print_exc()
+            state = {**latest_state, "status": f"poll error: {type(e).__name__}: {e}"}
         latest_state.update(state)
         bus.publish("state", state)
-        await asyncio.sleep(CFG["platform"]["poll_seconds"])
+        await asyncio.sleep(CFG["platform"].get("poll_seconds", 15))
 
 async def handle(reader, writer):
     try:
@@ -195,7 +221,7 @@ async def handle(reader, writer):
 async def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     asyncio.create_task(poller())
-    for n in CFG["nodes"]:
+    for n in CFG.get("nodes", []):
         if n["kind"] == "app":
             live_tasks[n["id"]] = asyncio.create_task(stream_node(n))
     server = await asyncio.start_server(handle, "127.0.0.1", port)

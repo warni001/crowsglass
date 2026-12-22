@@ -51,13 +51,13 @@ function drawEdges(s){
     l.setAttribute('stroke',live?'#4c4':'#444');l.setAttribute('stroke-width',live?2:1);
     svg.appendChild(l);}}
 function render(s){window._s=s;
-  $('stage').textContent=s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:'idle (no stage in 12h)';
+  $('stage').textContent=s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)');
   $('timeline').textContent=(s.timeline||[]).map(x=>x.t.slice(11,19)+' '+x.stage).join('  →  ');
   $('roles').innerHTML='';$('apps').innerHTML='';$('jobs').innerHTML='';
   for(const [r,m] of Object.entries(s.roles||{}))
     node($('roles'),r,r,m,s.stage===r?'live':'',()=>showLogs('role',r));
   for(const [id,v] of Object.entries(s.nodes||{}))
-    node($(v.kind==='job'?'jobs':'apps'),id,id,v.kind==='job'?'job':(v.replicas+' replica'+(v.replicas===1?'':'s')),v.replicas>0?'live':'dim',()=>showLogs('app',v.ref,id));
+    node($(v.kind==='job'?'jobs':'apps'),id,id,v.kind==='job'?'job':(v.replicas==null?'replicas unknown':v.replicas+' replica'+(v.replicas===1?'':'s')),v.replicas>0?'live':'dim',()=>showLogs('app',v.ref,id));
   drawEdges(s);}
 fetch('/api/state').then(r=>r.json()).then(s=>{if(s.nodes)render(s)});
 const es=new EventSource('/events');
