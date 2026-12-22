@@ -8,9 +8,10 @@ Coding rules: `ponytail.md` in this directory. Read it in full before
 writing, fixing, or reviewing code; reference it, never paraphrase.
 Briefs to coding subagents carry ponytail verbatim from the file.
 
-- Pythonic best practices and standard layout always: venv,
-  `requirements.txt` to run, `requirements-dev.txt` to work on it,
-  tests in `tests/`. Tooling and devs expect it.
+- Pythonic best practices always — naming, layout, everything:
+  venv, `requirements.txt` to run, `requirements-dev.txt` to work
+  on it, tests in `tests/`. Tooling and devs expect it. Unsure of
+  the practice? Check the PEPs; don't guess.
 - Stdlib first; dependency only when stdlib cannot do it.
 - Config-defined everything: nodes, roles, platform, log formatting.
 - Modular: poller, bus, parser, transport, frontend separate.
