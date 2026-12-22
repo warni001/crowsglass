@@ -88,6 +88,17 @@ def fetch_logs(kind, name, minutes):
         return []
 
 
+
+def parse_stream_line(line):
+    """az logs show emits JSON {"TimeStamp": ..., "Log": "F <log line>"}.
+    Unwrap to the log line; pass anything else through unchanged."""
+    try:
+        d = json.loads(line)
+        log = d.get("Log", line)
+    except Exception:
+        return line
+    return log[2:] if log.startswith("F ") else log
+
 async def stream_node(node):
     """Tail one app's live log stream; publish lines to bus topic log:<id>.
     No replica -> az errors and exits; retry on poll cadence."""
@@ -100,7 +111,7 @@ async def stream_node(node):
                 "-n", node["ref"], "--follow", "--tail", "50",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             async for raw in proc.stdout:
-                line = raw.decode(errors="ignore").rstrip("\n")
+                line = parse_stream_line(raw.decode(errors="ignore").rstrip("\n"))
                 if not line or line.startswith("ERROR: Could not find a replica"):
                     continue
                 buf.append(line); del buf[:-500]
