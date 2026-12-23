@@ -6,7 +6,13 @@
 .dim{opacity:.45}small{display:block;color:#999}h3{color:#8cf}
 #timeline{color:#8cf;font-family:ui-monospace,monospace;font-size:12px;margin:6px 0}
 #logs{white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;background:#000;padding:12px;border-radius:8px;max-height:55vh;overflow:auto}
-.cost{color:#fd6}.err{color:#f66}
+.cost{color:#fd6;font-weight:600}.err{color:#f66}.warn{color:#fa3}
+.r-planner{color:#6cf}.r-builder{color:#7e7}.r-reviewer{color:#f8c}
+.r-auditor{color:#fc8}.r-judge{color:#c9f;font-weight:600}
+.stage-c{color:#8cf;font-weight:700}.tool-c{color:#7aa}
+.model-c{color:#9db}.ref-c{color:#fd6}.ts-c{color:#888}
+.steer{background:#3a2a55;border-radius:3px;padding:0 3px}
+.ok-c{color:#7e7;font-weight:600}
 #stage{font-size:15px;margin:6px 0;padding:6px 10px;border-radius:8px;transition:background 1s}
 #stage.flash{background:#2a4d2a}</style></head><body>
 <h2>CrowsGlass — live</h2><div id="stage"></div><div id="timeline"></div>
@@ -52,6 +58,17 @@ function fmt(line){
     s=s.replace(/args=\S+\/log_clears/,'log_clears').replace(/ duration_ms=\d+$/,'');
     s='<span class="dim">'+s+'</span>';}
   s=s.replace(new RegExp('('+(lp.cost_pattern||'cost_usd=[0-9.]+')+')','g'),'<span class="cost">$1</span>');
+  // Color coding: roles, stage, judge verdicts, warnings, tools.
+  s=s.replace(/^\d{2}:\d{2}:\d{2}/,'<span class="ts-c">$&</span>');
+  s=s.replace(/\bWARN\b/g,'<span class="warn">WARN</span>');
+  s=s.replace(/role=(planner|builder|reviewer|auditor)\b/g,'role=<span class="r-$1">$1</span>');
+  s=s.replace(/trajectory judge verdict (Steer|AllGood)/g,
+    '<span class="r-judge">trajectory judge verdict</span> <span class="steer">$1</span>');
+  s=s.replace(/\bstage (\w+)/g,'<span class="stage-c">stage $1</span>');
+  s=s.replace(/\bop=(\w+)/g,'op=<span class="tool-c">$1</span>');
+  s=s.replace(/model=([\w.-]+)/g,'model=<span class="model-c">$1</span>');
+  s=s.replace(/#(\d+)\b/g,'<span class="ref-c">#$1</span>');
+  s=s.replace(/\b(approved=true|status=merged|Succeeded)\b/g,'<span class="ok-c">$1</span>');
   // error=- means no error; only real ERROR level or error=<value> is red.
   if(!/log_clears/.test(s)&&(/\bERROR\b/.test(s)||/error=(?!-(\s|$))/.test(s)))
     s='<span class="err">'+s+'</span>';
