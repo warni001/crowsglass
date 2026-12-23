@@ -38,7 +38,7 @@ function fmt(line){
   s=s.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}),\d{3} /,(m,d,t)=>
     new Date(d+'T'+t+'Z').toLocaleTimeString('en-GB')+' ');
   s=s.replace(/ INFO /,' ').replace(/ WARNING /,' WARN ');
-  s=s.replace(/ varsity\.(\w+) /,' $1 ').replace(/ varsity /,' ');
+  s=s.replace(/ varsity\.([\w.]+) /,' $1 ').replace(/ varsity /,' ');
   s=s.replace(/\bexecution=\S+ ?/g,'');
   s=s.replace(/issue=[\w.-]+\/[\w.-]+(#\d+)/g,'$1');
   s=s.replace(/\b([0-9a-f]{8})[0-9a-f]{24}\b/g,'$1…');
@@ -54,6 +54,14 @@ function fmt(line){
     if(!/error=/.test(s))s='<span class="dim">'+s+'</span>';}
   // Harness shell polls its log_clears file every ~2s; that is
   // housekeeping, not news. Shorten path, dim, let dedupe count it.
+  // Harness shell polling a background command: status.json +
+  // output.log tail every ~2s. Housekeeping; shorten and dim.
+  if(/\.pydantic-ai-harness\/shell\//.test(s)){
+    s=s.replace(/args=\S*\.pydantic-ai-harness\/shell\/\S+\/status\.json/,'shell status')
+       .replace(/args=test -f .*$/,'shell output poll')
+       .replace(/command='test -f .*$/,'shell output poll')
+       .replace(/ duration_ms=\d+/g,'');
+    s='<span class="dim">'+s+'</span>';}
   if(/log_clears/.test(s)){
     s=s.replace(/args=\S+\/log_clears/,'log_clears').replace(/ duration_ms=\d+$/,'');
     s='<span class="dim">'+s+'</span>';}
