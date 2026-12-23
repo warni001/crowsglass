@@ -5,16 +5,16 @@ def test_real_shape():
     assert parse_stream_line("plain banner") == "plain banner"
 
 
-def test_note_live_cost_accumulates_and_dedupes():
+def test_note_live_line_accumulates_and_dedupes():
     import app
     app.live_costs.clear(); app._seen_cost_lines.clear()
     line = ("2026-12-23 06:02:10 INFO varsity.gate model request finish "
             "role=builder admission=3f2f2b9f8d05496187d3c1a34a6e5073 "
             "model=gpt-6-luna cost_usd=0.00157567 input_tokens=29320")
-    app.note_live_cost(line)
-    app.note_live_cost(line)  # tail replay must not double-count
+    app.note_live_line(line)
+    app.note_live_line(line)  # tail replay must not double-count
     assert app.live_costs["3f2f2b9f8d05496187d3c1a34a6e5073"] == 0.00157567
     # Settle total excluded.
-    app.note_live_cost("stage settle admission=3f2f2b9f8d05496187d3c1a34a6e5073 "
+    app.note_live_line("stage settle admission=3f2f2b9f8d05496187d3c1a34a6e5073 "
                        "total_cost_usd=0.5")
     assert app.live_costs["3f2f2b9f8d05496187d3c1a34a6e5073"] == 0.00157567

@@ -16,6 +16,7 @@ bus = Bus()
 live_buffers = {}  # node id -> list[str], newest last, cap 500
 live_tasks = {}
 live_costs = {}  # admission -> USD summed from live stream cost lines
+live_banner = {}  # stage/admission/issue from live stream; beats LA lag
 _seen_cost_lines = set()  # dedupe tail replays on reconnect
 az_errors = []  # az failures, surfaced in state; never silent
 
@@ -173,27 +174,42 @@ async def stream_node(node):
                     continue
                 buf.append(line); del buf[:-500]
                 bus.publish(f"log:{nid}", {"node": nid, "line": line})
-                note_live_cost(line)
+                note_live_line(line)
             await proc.wait()
         except Exception:
             pass
         await asyncio.sleep(poll)
 
-def note_live_cost(line):
-    """Accumulate cost_usd from a live log line; push state so the
-    cost ticker moves in present tense, not Log Analytics lag.
-    Settle total_cost_usd excluded (would double-count)."""
-    m = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", line)
-    if not m or line in _seen_cost_lines:
-        return
-    _seen_cost_lines.add(line)
-    if len(_seen_cost_lines) > 5000:
-        _seen_cost_lines.clear()
-    adm, delta = m.group(1), float(m.group(2))
-    live_costs[adm] = live_costs.get(adm, 0.0) + delta
-    if latest_state.get("admission") == adm:
-        latest_state["admission_cost"] = max(
-            latest_state.get("admission_cost") or 0.0, live_costs[adm])
+def note_live_line(line):
+    """Stage + cost from a live log line, pushed immediately so the
+    banner moves in present tense, not Log Analytics lag. Settle
+    total_cost_usd excluded (would double-count)."""
+    changed = False
+    lp = CFG.get("logs", {})
+    m = re.search(lp.get("stage_pattern", r"stage (\w+)"), line)
+    if m and len(m.groups()) >= 3:
+        live_banner.update(stage=m.group(1), admission=m.group(2),
+                           issue=m.group(3), lt=line[:23])
+        changed = True
+    cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", line)
+    if cm and line not in _seen_cost_lines:
+        _seen_cost_lines.add(line)
+        if len(_seen_cost_lines) > 5000:
+            _seen_cost_lines.clear()
+        adm = cm.group(1)
+        live_costs[adm] = live_costs.get(adm, 0.0) + float(cm.group(2))
+        if live_banner.get("admission") != adm:
+            live_banner.update(admission=adm, lt=line[:23])
+        changed = True
+    if changed and live_banner.get("admission"):
+        adm = live_banner["admission"]
+        latest_state.update(
+            stage=live_banner.get("stage") or latest_state.get("stage"),
+            admission=adm,
+            issue=live_banner.get("issue") or latest_state.get("issue"),
+            admission_cost=max(latest_state.get("admission_cost") or 0.0
+                               if latest_state.get("admission") == adm else 0.0,
+                               live_costs.get(adm, 0.0)))
         bus.publish("state", dict(latest_state))
 
 async def poller():
@@ -203,10 +219,15 @@ async def poller():
         except Exception as e:  # named in UI, never a silent empty page
             traceback.print_exc()
             state = {**latest_state, "status": f"poll error: {type(e).__name__}: {e}"}
-        # Live-stream cost wins over lagged Log Analytics sum.
-        adm = state.get("admission")
-        if adm and live_costs.get(adm, 0.0) > (state.get("admission_cost") or 0.0):
-            state["admission_cost"] = live_costs[adm]
+        # Live-stream banner/cost win over lagged Log Analytics.
+        if live_banner.get("admission"):
+            adm = live_banner["admission"]
+            la_cost = state.get("admission_cost") or 0.0 \
+                if state.get("admission") == adm else 0.0
+            state.update(stage=live_banner.get("stage") or state.get("stage"),
+                         admission=adm,
+                         issue=live_banner.get("issue") or state.get("issue"),
+                         admission_cost=max(la_cost, live_costs.get(adm, 0.0)))
         latest_state.update(state)
         bus.publish("state", state)
         await asyncio.sleep(CFG["platform"].get("poll_seconds", 15))
