@@ -69,7 +69,7 @@ function fmt(line){
   // Color coding: roles, stage, judge verdicts, warnings, tools.
   s=s.replace(/^\d{2}:\d{2}:\d{2}/,'<span class="ts-c">$&</span>');
   s=s.replace(/\bWARN\b/g,'<span class="warn">WARN</span>');
-  s=s.replace(/role=(planner|builder|reviewer|auditor)\b/g,'role=<span class="r-$1">$1</span>');
+  s=s.replace(/role=(planner|builder|reviewer|auditor|judge)\b/g,'role=<span class="r-$1">$1</span>');
   s=s.replace(/trajectory judge verdict (Steer|AllGood)/g,
     '<span class="r-judge">trajectory judge verdict</span> <span class="steer">$1</span>');
   s=s.replace(/\bstage (\w+)/g,'<span class="stage-c">stage $1</span>');
