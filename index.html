@@ -147,7 +147,19 @@ function render(s){
   if(s.admission)window._adm=s.admission;
   window._s=s;
   $('stage').textContent=s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)');
-  $('timeline').textContent=(s.timeline||[]).map(x=>new Date(x.t).toLocaleTimeString('en-GB')+' '+x.stage).join('  →  ');
+  const spans=[];for(const x of s.timeline||[]){
+    if(spans.length&&spans[spans.length-1].stage===x.stage)continue;
+    spans.push({stage:x.stage,t:new Date(x.t)});}
+  const dur=ms=>{const sec=Math.round(ms/1000);
+    return sec<60?sec+'s':Math.floor(sec/60)+'m'+String(sec%60).padStart(2,'0')+'s';};
+  const shown=spans.filter((x,i)=>i===spans.length-1||
+    spans[i+1].t-x.t>=2000);
+  $('timeline').innerHTML=shown.map((x,i)=>{
+    const end=i+1<shown.length?shown[i+1].t:new Date();
+    const cur=i===shown.length-1;
+    return `<span style="color:${cur?'#8cf':'#567'}">${x.stage}</span> <span style="color:#789">${dur(end-x.t)}${cur?'…':''}</span>`;
+  }).join(' <span style="color:#345">→</span> ')+
+    (spans.length?` <span style="color:#456">· started ${spans[0].t.toLocaleTimeString('en-GB')}</span>`:'');
   $('roles').innerHTML='';$('apps').innerHTML='';$('jobs').innerHTML='';
   for(const [r,m] of Object.entries(s.roles||{}))
     node($('roles'),r,r,m,s.stage===r?'live':'',()=>showLogs('role',r));
