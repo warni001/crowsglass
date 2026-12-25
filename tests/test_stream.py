@@ -5,6 +5,23 @@ def test_real_shape():
     assert parse_stream_line("plain banner") == "plain banner"
 
 
+def test_note_live_line_keeps_repo_and_renders_issue_link(monkeypatch):
+    import app
+    from test_state import render_banner
+
+    monkeypatch.setattr(app, "live_banner", {})
+    monkeypatch.setattr(app, "latest_state", app.skeleton())
+    line = ("2026-12-26 10:00:00 INFO varsity.pipeline stage build "
+            "admission=5f8e913c issue=warni001/crowsglass#6")
+    app.note_live_line(line)
+
+    assert app.live_banner["repo"] == "warni001/crowsglass"
+    assert app.latest_state["repo"] == "warni001/crowsglass"
+    rendered = render_banner(dict(app.latest_state))
+    assert rendered["issue"] == "warni001/crowsglass#6"
+    assert rendered["href"] == "https://github.com/warni001/crowsglass/issues/6"
+
+
 def test_note_live_line_accumulates_and_dedupes():
     import app
     app.live_costs.clear(); app._seen_cost_lines.clear()

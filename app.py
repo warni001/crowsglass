@@ -29,13 +29,21 @@ AZ_AUTH_EXPIRED_RE = re.compile(
     re.IGNORECASE)
 AZ_AUTH_REQUIRED_RE = re.compile(
     r"\bPlease run ['\"]?az login['\"]? to setup account\b", re.IGNORECASE)
+_ISSUE_REF_RE = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9.][A-Za-z0-9._-]*)#([0-9]+)")
+
+
+def _issue_repo(issue):
+    match = _ISSUE_REF_RE.fullmatch(issue)
+    return f"{match.group(1)}/{match.group(2)}" if match else None
+
 
 def skeleton():
     """Config-defined topology, shown before the first poll lands."""
     return {"nodes": {n["id"]: {"kind": n["kind"], "ref": n["ref"], "replicas": None}
                       for n in CFG.get("nodes", [])},
             "roles": {r["id"]: r["model"] for r in CFG.get("roles", [])},
-            "stage": None, "issue": None, "admission": None,
+            "stage": None, "issue": None, "repo": None, "admission": None,
             "edges": CFG.get("edges", []), "logs": CFG.get("logs", {}),
             "status": "waiting for first poll…", "status_code": None}
 
@@ -120,6 +128,7 @@ def fetch_state():
     if stages:
         last = stages[-1]
         out["stage"], out["admission"], out["issue"] = last["stage"], last["admission"], last["issue"]
+        out["repo"] = _issue_repo(last["issue"])
         out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
         out["admission_cost"] = costs.get(last["admission"], 0.0)
     if az_errors:
@@ -216,8 +225,9 @@ def note_live_line(line):
     lp = CFG.get("logs", {})
     m = re.search(lp.get("stage_pattern", r"stage (\w+)"), line)
     if m and len(m.groups()) >= 3:
+        issue = m.group(3)
         live_banner.update(stage=m.group(1), admission=m.group(2),
-                           issue=m.group(3), lt=line[:23])
+                           issue=issue, repo=_issue_repo(issue), lt=line[:23])
         changed = True
     cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", line)
     if cm and line not in _seen_cost_lines:
@@ -235,6 +245,7 @@ def note_live_line(line):
             stage=live_banner.get("stage") or latest_state.get("stage"),
             admission=adm,
             issue=live_banner.get("issue") or latest_state.get("issue"),
+            repo=live_banner.get("repo", latest_state.get("repo")),
             admission_cost=max(latest_state.get("admission_cost") or 0.0
                                if latest_state.get("admission") == adm else 0.0,
                                live_costs.get(adm, 0.0)))
@@ -256,6 +267,7 @@ async def poller():
             state.update(stage=live_banner.get("stage") or state.get("stage"),
                          admission=adm,
                          issue=live_banner.get("issue") or state.get("issue"),
+                         repo=live_banner.get("repo", state.get("repo")),
                          admission_cost=max(la_cost, live_costs.get(adm, 0.0)))
         latest_state.update(state)
         bus.publish("state", state)
