@@ -26,6 +26,8 @@ def test_fetch_state_attributes_cost_and_verdict_to_admission(monkeypatch):
     monkeypatch.setitem(app.CFG, "nodes", [])
     admission = "5f8e913c"
     rows = [
+        {"TimeGenerated": "2026-12-26T10:00:40Z",
+         "Log_s": f"trajectory judge verdict Steer admission={admission}"},
         {"TimeGenerated": "2026-12-26T10:00:30Z",
          "Log_s": f"trajectory judge verdict Steer admission={admission}"},
         {"TimeGenerated": "2026-12-26T10:00:20Z",
@@ -42,7 +44,9 @@ def test_fetch_state_attributes_cost_and_verdict_to_admission(monkeypatch):
     state = app.fetch_state()
     assert [span["cost_usd"] for span in state["timeline"]] == [0.003, 0.02]
     assert state["admission_cost"] == pytest.approx(0.023)
+    assert state["stage_t"] == "2026-12-26T10:00:10Z"
     assert state["judge_verdict"] == "Steer"
+    assert state["judge_verdict_t"] == "2026-12-26T10:00:40Z"
 
     monkeypatch.setattr(app, "live_banner", {})
     monkeypatch.setattr(app, "latest_state", app.skeleton())
@@ -50,7 +54,9 @@ def test_fetch_state_attributes_cost_and_verdict_to_admission(monkeypatch):
         f"2026-12-26 10:00:00 INFO varsity.pipeline stage plan admission={admission} issue=octo-org/repo#8")
     app.note_live_line(
         f"2026-12-26 10:00:30 INFO varsity.pipeline trajectory judge verdict AllGood admission={admission}")
+    assert app.latest_state["stage_t"] == "2026-12-26T10:00:00Z"
     assert app.latest_state["judge_verdict"] == "AllGood"
+    assert app.latest_state["judge_verdict_t"] == "2026-12-26T10:00:30Z"
 
 
 def test_live_strip_width_states_judge_cycles_cost_and_legend():
@@ -100,7 +106,8 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const state={json.dumps(state)}, now=Date.parse('2026-12-26T10:00:50Z');
       const layout=renderTimeline(state,now);renderHeader(state,layout);
       const later=timelineLayout(state,now+10000,900);
-      const all=[];function walk(n){{all.push(n);(n.children||[]).forEach(walk);}}
+      const all=[];function walk(n,target){{target=target||all;target.push(n);
+        (n.children||[]).forEach(child=>walk(child,target));}}
       walk($('timeline'));
       const blocks=layout.blocks.map(b=>({{stage:b.stage,state:b.state,width:b.width,
         cost:b.cost,rate:b.rate,shade:b.shade}}));
@@ -109,12 +116,55 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const marker=all.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
       const cycles=all.filter(n=>(n.attrs&&n.attrs.class||'')==='cycle-return');
       const link=$('stage').children.find(n=>n.tag==='a');
+
+      const finalState={{...state,judge_verdict:'AllGood',
+        judge_verdict_t:'2026-12-26T10:00:55Z'}};
+      const finalNow=Date.parse('2026-12-26T11:00:00Z');
+      const final=timelineLayout(finalState,finalNow,900);
+      const finalLater=timelineLayout(finalState,finalNow+10000,900);
+      renderTimeline(finalState,finalNow);
+      const finalNodes=[];walk($('timeline'),finalNodes);
+      const finalMarker=finalNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+      const firstSteer={{...finalState,judge_verdict:'Steer',
+        judge_verdict_t:'2026-12-26T10:00:56Z'}};
+      renderTimeline(firstSteer,finalNow);
+      const firstNodes=[];walk($('timeline'),firstNodes);
+      const firstFlash=firstNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+      const secondSteer={{...firstSteer,judge_verdict_t:'2026-12-26T10:00:57Z'}};
+      renderTimeline(secondSteer,finalNow+2000);
+      const secondNodes=[];walk($('timeline'),secondNodes);
+      const secondFlash=secondNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+
+      const shortState={{admission:'short123',stage:'build',
+        stage_t:'2026-12-26T10:00:00Z',admission_cost:0.002,
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.002}}]}};
+      const shortNow=Date.parse('2026-12-26T10:00:10Z');
+      const short=timelineLayout(shortState,shortNow,900);
+      renderTimeline(shortState,shortNow);
+      const shortNodes=[];walk($('timeline'),shortNodes);
+      const shortBlock=shortNodes.find(n=>n.attrs&&n.attrs['data-stage']==='build'&&
+        (n.attrs.class||'').includes('stage-block'));
+      const shortTexts=(shortBlock.children||[]).filter(n=>
+        ['block-label','block-meta'].includes(n.attrs.class));
+      const shortTitle=shortBlock.children.find(n=>n.tag==='title').textContent;
+      const shortFits=shortTexts.every(n=>n.textContent.length*
+        (n.attrs.class==='block-label'?7.2:6.6)<=short.actual[0].width-14);
       console.log(JSON.stringify({{blocks,cycles:cycles.length,
         verdict:marker&&marker.attrs['data-label'],verdictText:marker&&marker.textContent,
         states:blocks.map(b=>b.state),labels,classes,linkHref:link&&link.href,
         linkText:link&&link.textContent,header:$('stage').textContent,
         laterReview:later.blocks.filter(b=>b.stage==='review'&&b.state==='current').slice(-1)[0].width,
-        allGood:verdictFrom('trajectory judge verdict AllGood')}}));
+        allGood:verdictFrom('trajectory judge verdict AllGood'),
+        finalLabel:finalMarker&&finalMarker.attrs['data-label'],
+        finalText:finalMarker&&finalMarker.textContent,
+        finalStates:final.actual.map(b=>b.state),
+        finalCurrent:final.actual.some(b=>b.state==='current'),
+        finalReview:final.actual[final.actual.length-1].width,
+        finalLaterReview:finalLater.actual[finalLater.actual.length-1].width,
+        firstSteerFlash:(firstFlash.attrs.class||'').includes('verdict-flash'),
+        secondSteerFlash:(secondFlash.attrs.class||'').includes('verdict-flash'),
+        shortTexts:shortTexts.map(n=>n.textContent),shortFits,shortTitle,
+        shortWidth:short.actual[0].width}}));
     """
     result = subprocess.run([node, "-e", harness + script + check],
                             capture_output=True, text=True)
@@ -131,11 +181,19 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
     assert "animation:active-tick" in html
     assert rendered["verdict"] == "Steer" and "Steer" in rendered["verdictText"]
     assert rendered["allGood"] == "AllGood"
+    assert rendered["finalLabel"] == "AllGood" and "AllGood" in rendered["finalText"]
+    assert rendered["finalStates"] == ["completed"] * 5
+    assert not rendered["finalCurrent"]
+    assert rendered["finalLaterReview"] == pytest.approx(rendered["finalReview"])
+    assert rendered["firstSteerFlash"] and rendered["secondSteerFlash"]
     assert "admission-strip" in rendered["classes"]
     assert any("$" in label for label in rendered["labels"])
     assert rendered["cycles"] == 2
     assert "planner" in rendered["labels"] and "reviewer" in rendered["labels"]
     assert "current / ticking" in rendered["labels"] and "unreached" in rendered["labels"]
+    assert rendered["shortWidth"] == pytest.approx(35)
+    assert rendered["shortFits"] and "10s" in rendered["shortTitle"]
+    assert "$0.0020" in rendered["shortTitle"]
     assert rendered["linkText"] == "octo-org/repo#8"
     assert rendered["linkHref"] == "https://github.com/octo-org/repo/issues/8"
     assert "$0.023000 total" in rendered["header"] and "elapsed 50s" in rendered["header"]

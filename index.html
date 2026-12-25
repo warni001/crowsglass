@@ -1,11 +1,11 @@
 <!doctype html><html><head><meta charset="utf-8"><title>CrowsGlass</title>
 <style>body{font-family:system-ui;background:#111;color:#eee;margin:20px}
-#topo{position:relative}svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#topo{position:relative}#edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .node{display:inline-block;position:relative;border:1px solid #555;border-radius:8px;padding:10px 14px;margin:6px;cursor:pointer;background:#1c1c1c}
 .node:hover{border-color:#8cf}.live{border-color:#4c4;box-shadow:0 0 8px #4c44}
 .dim{opacity:.45}small{display:block;color:#999}h3{color:#8cf}
 #timeline{color:#8cf;font-family:ui-monospace,monospace;font-size:12px;margin:6px 0;overflow-x:auto;padding-bottom:4px}
-#timeline>svg{display:block;max-width:none}
+#timeline>svg{display:block;max-width:none;position:static;inset:auto;width:auto;height:auto;pointer-events:auto}
 #logs{white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;background:#000;padding:12px;border-radius:8px;max-height:55vh;overflow:auto}
 .cost{color:#fd6;font-weight:600}.err{color:#f66}.warn{color:#fa3}
 .r-planner{color:#6cf}.r-builder{color:#7e7}.r-reviewer{color:#f8c}
@@ -259,18 +259,26 @@ function timelineLayout(s,now,width){
       explicitCost:stageCost(row)});}
   const currentStage=String(s.stage||'');
   const verdict=judgeVerdict(s);
+  const verdictAt=Date.parse(s.judge_verdict_t||'');
   if(judgeStage(currentStage))judgeSeen=true;
   if(verdict)judgeSeen=true;
+  if(Number.isFinite(verdictAt)){judgeSeen=true;judgeAt=verdictAt;}
   if(currentStage&&!judgeStage(currentStage)){
     const last=actual[actual.length-1];
     if(!last||last.stage!==currentStage){
+      const stageAt=Date.parse(s.stage_t||'');
       let clock=window._timelineClock;
-      if(!clock||clock.admission!==s.admission||clock.stage!==currentStage){
-        clock={admission:s.admission||'',stage:currentStage,start:now};
+      if(!clock||clock.admission!==s.admission||clock.stage!==currentStage||
+         (Number.isFinite(stageAt)&&clock.start!==stageAt)){
+        clock={admission:s.admission||'',stage:currentStage,
+          start:Number.isFinite(stageAt)?stageAt:now};
         window._timelineClock=clock;}
       actual.push({stage:currentStage,role:stageRole(currentStage),start:clock.start,
         explicitCost:stageCost(s)});}}
-  const activeJudge=judgeStage(currentStage)||(!currentStage&&judgeSeen);
+  const latest=actual[actual.length-1];
+  const judgedLatest=Boolean(latest&&judgeAt!=null&&judgeAt>=latest.start);
+  const activeJudge=judgeStage(currentStage)||judgedLatest||
+    (!currentStage&&judgeSeen&&!latest);
   const blocks=actual.map((item,i)=>{
     const isLast=i===actual.length-1;
     const end=i+1<actual.length?actual[i+1].start:
@@ -334,6 +342,11 @@ function blockPath(x,y,w,h){
   return `M${x+n},${y+1} Q${x+w*.45},${y-1} ${x+w-n},${y+1} `+
     `Q${x+w+1},${y+h*.45} ${x+w-n},${y+h-1} `+
     `Q${x+w*.5},${y+h+1} ${x+n},${y+h-1} Q${x-1},${y+h*.5} ${x+n},${y+1} Z`;}
+function fitBlockText(value,width,charWidth){
+  const text=String(value),limit=Math.max(0,Math.floor((width-14)/charWidth));
+  if(text.length<=limit)return text;
+  if(!limit)return '';
+  return limit===1?'…':text.slice(0,limit-1)+'…';}
 function renderLegend(root){
   const legend=document.createElement('div');legend.setAttribute('class','timeline-legend');
   legend.setAttribute('aria-label','Timeline legend');
@@ -385,7 +398,8 @@ function renderTimeline(s,now){
     const adm=s.admission||'';
     if(window._timelineAdmission!==adm){window._timelineAdmission=adm;
       window._judgeKey='';window._judgeFlashUntil=0;}
-    const key=adm+':'+(layout.judge.verdict||'');
+    const event=s.judge_verdict_t||'';
+    const key=adm+':'+event+':'+(layout.judge.verdict||'');
     if(layout.judge.verdict&&window._judgeKey!==key){
       window._judgeKey=key;window._judgeFlashUntil=now+1350;}
     const flashing=layout.judge.verdict&&now<(window._judgeFlashUntil||0);
@@ -399,19 +413,23 @@ function renderTimeline(s,now){
       layout.judge.verdict||'waiting'));
     svg.appendChild(group);}
   for(const block of layout.blocks){
+    const meta=block.state==='ghost'?'not reached':
+      dur(block.duration)+' · '+costLabel(block.cost,block.estimated);
+    const full=block.state==='ghost'?block.stage+' not reached':
+      `${block.stage}: ${dur(block.duration)}, ${costLabel(block.cost,block.estimated)}`;
     const group=svgElement('g',{class:'stage-block '+(block.role?'r-'+block.role+' ':'')+block.state,
       'data-stage':block.stage,'data-state':block.state,
       'data-duration-ms':Math.round(block.duration||0),'data-cost':block.cost||0,
-      'data-rate':block.rate||0,'aria-label':block.stage+' '+block.state});
+      'data-rate':block.rate||0,'aria-label':full+' ('+block.state+')'});
     const d=blockPath(block.x,blockY,block.width,blockH);
     group.appendChild(svgElement('path',{class:'block-fill',d,
       ...(block.state==='ghost'?{x:block.x,y:blockY,width:block.width,height:blockH}:
         {'fill-opacity':block.shade})}));
-    group.appendChild(svgElement('title',{},block.state==='ghost'?
-      block.stage+' not reached':`${block.stage}: ${dur(block.duration)}, ${costLabel(block.cost,block.estimated)}`));
-    group.appendChild(svgElement('text',{class:'block-label',x:block.x+7,y:blockY+22},block.stage));
+    group.appendChild(svgElement('title',{},full));
+    group.appendChild(svgElement('text',{class:'block-label',x:block.x+7,y:blockY+22},
+      fitBlockText(block.stage,block.width,7.2)));
     group.appendChild(svgElement('text',{class:'block-meta',x:block.x+7,y:blockY+42},
-      block.state==='ghost'?'not reached':dur(block.duration)+' · '+costLabel(block.cost,block.estimated)));
+      fitBlockText(meta,block.width,6.6)));
     svg.appendChild(group);}
   root.appendChild(svg);renderLegend(root);
   root.scrollLeft=wasAtEnd?Math.max(0,(root.scrollWidth||0)-(root.clientWidth||0)):oldScroll;

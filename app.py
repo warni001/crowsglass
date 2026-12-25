@@ -31,6 +31,16 @@ AZ_AUTH_REQUIRED_RE = re.compile(
     r"\bPlease run ['\"]?az login['\"]? to setup account\b", re.IGNORECASE)
 _ISSUE_REF_RE = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9.][A-Za-z0-9._-]*)#([0-9]+)")
+_LIVE_LOG_TIME_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:[,.](\d+))?")
+
+
+def _live_log_time(line):
+    match = _LIVE_LOG_TIME_RE.match(line)
+    if not match:
+        return None
+    date, clock, fraction = match.groups()
+    return f"{date}T{clock}{'.' + fraction if fraction else ''}Z"
 
 
 def _issue_repo(issue):
@@ -44,7 +54,7 @@ def skeleton():
                       for n in CFG.get("nodes", [])},
             "roles": {r["id"]: r["model"] for r in CFG.get("roles", [])},
             "stage": None, "issue": None, "repo": None, "admission": None,
-            "judge_verdict": None,
+            "judge_verdict": None, "judge_verdict_t": None, "stage_t": None,
             "edges": CFG.get("edges", []), "logs": CFG.get("logs", {}),
             "status": "waiting for first poll…", "status_code": None}
 
@@ -133,7 +143,7 @@ def fetch_state():
             events.append((t, 2, "judge", (am.group(1), jm.group(1))))
     events.sort(key=lambda e: (e[0], e[1]))
     stages, costs, verdicts, active = [], {}, {}, {}
-    for _, _, kind, value in events:
+    for event_t, _, kind, value in events:
         if kind == "stage":
             stages.append(value)
             active[value["admission"]] = value
@@ -144,14 +154,16 @@ def fetch_state():
                 active[admission]["cost_usd"] += amount
         else:
             admission, verdict = value
-            verdicts[admission] = verdict
+            verdicts[admission] = (verdict, event_t)
     if stages:
         last = stages[-1]
         out["stage"], out["admission"], out["issue"] = last["stage"], last["admission"], last["issue"]
         out["repo"] = _issue_repo(last["issue"])
+        out["stage_t"] = last["t"]
         out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
         out["admission_cost"] = costs.get(last["admission"], 0.0)
-        out["judge_verdict"] = verdicts.get(last["admission"])
+        out["judge_verdict"], out["judge_verdict_t"] = verdicts.get(
+            last["admission"], (None, None))
     if az_errors:
         if AZ_AUTH_EXPIRED in az_errors:
             out["status"], out["status_code"] = AZ_AUTH_EXPIRED, AZ_AUTH_EXPIRED_CODE
@@ -249,8 +261,10 @@ def note_live_line(line):
         issue = m.group(3)
         if live_banner.get("admission") != m.group(2):
             live_banner.pop("judge_verdict", None)
+            live_banner.pop("judge_verdict_t", None)
         live_banner.update(stage=m.group(1), admission=m.group(2),
-                           issue=issue, repo=_issue_repo(issue), lt=line[:23])
+                           issue=issue, repo=_issue_repo(issue),
+                           stage_t=_live_log_time(line), lt=line[:23])
         changed = True
     cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", line)
     if cm and line not in _seen_cost_lines:
@@ -261,12 +275,15 @@ def note_live_line(line):
         live_costs[adm] = live_costs.get(adm, 0.0) + float(cm.group(2))
         if live_banner.get("admission") != adm:
             live_banner.pop("judge_verdict", None)
+            live_banner.pop("judge_verdict_t", None)
+            live_banner.pop("stage_t", None)
             live_banner.update(admission=adm, lt=line[:23])
         changed = True
     jm = re.search(r"trajectory judge verdict (Steer|AllGood)", line)
     am = re.search(r"admission=([0-9a-f]+)", line)
     if jm and am and live_banner.get("admission") == am.group(1):
         live_banner["judge_verdict"] = jm.group(1)
+        live_banner["judge_verdict_t"] = _live_log_time(line)
         changed = True
     if changed and live_banner.get("admission"):
         adm = live_banner["admission"]
@@ -275,10 +292,12 @@ def note_live_line(line):
             admission=adm,
             issue=live_banner.get("issue") or latest_state.get("issue"),
             repo=live_banner.get("repo", latest_state.get("repo")),
+            stage_t=live_banner.get("stage_t"),
             admission_cost=max(latest_state.get("admission_cost") or 0.0
                                if latest_state.get("admission") == adm else 0.0,
                                live_costs.get(adm, 0.0)),
-            judge_verdict=live_banner.get("judge_verdict"))
+            judge_verdict=live_banner.get("judge_verdict"),
+            judge_verdict_t=live_banner.get("judge_verdict_t"))
         bus.publish("state", dict(latest_state))
 
 async def poller():
@@ -295,14 +314,17 @@ async def poller():
             la_cost = state.get("admission_cost") or 0.0 \
                 if state.get("admission") == adm else 0.0
             verdict = live_banner.get("judge_verdict")
+            verdict_t = live_banner.get("judge_verdict_t")
             if verdict is None and state.get("admission") == adm:
                 verdict = state.get("judge_verdict")
+                verdict_t = state.get("judge_verdict_t")
             state.update(stage=live_banner.get("stage") or state.get("stage"),
                          admission=adm,
                          issue=live_banner.get("issue") or state.get("issue"),
                          repo=live_banner.get("repo", state.get("repo")),
+                         stage_t=live_banner.get("stage_t") or state.get("stage_t"),
                          admission_cost=max(la_cost, live_costs.get(adm, 0.0)),
-                         judge_verdict=verdict)
+                         judge_verdict=verdict, judge_verdict_t=verdict_t)
         latest_state.update(state)
         bus.publish("state", state)
         await asyncio.sleep(CFG["platform"].get("poll_seconds", 15))
