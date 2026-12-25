@@ -247,10 +247,11 @@ function timelineLayout(s,now,width){
     ...x,stage:String(x.stage),start:Date.parse(x.t),order:i}));
   rows.forEach(x=>{if(!Number.isFinite(x.start))x.start=now;});
   rows.sort((a,b)=>a.start-b.start||a.order-b.order);
-  const actual=[];let judgeSeen=false,judgeAt=null;
+  const actual=[];let judgeSeen=false,settledAt=null;
   for(const row of rows){
+    if(normalizedStage(row.stage)==='settle'){settledAt=row.start;continue;}
     if(judgeStage(row.stage)){
-      judgeSeen=true;judgeAt=row.start;continue;}
+      judgeSeen=true;continue;}
     const last=actual[actual.length-1];
     if(last&&last.stage===row.stage){
       const extra=stageCost(row);if(extra!=null)last.explicitCost=(last.explicitCost||0)+extra;
@@ -262,8 +263,12 @@ function timelineLayout(s,now,width){
   const verdictAt=Date.parse(s.judge_verdict_t||'');
   if(judgeStage(currentStage))judgeSeen=true;
   if(verdict)judgeSeen=true;
-  if(Number.isFinite(verdictAt)){judgeSeen=true;judgeAt=verdictAt;}
-  if(currentStage&&!judgeStage(currentStage)){
+  if(Number.isFinite(verdictAt))judgeSeen=true;
+  if(normalizedStage(currentStage)==='settle'&&settledAt==null){
+    const stageAt=Date.parse(s.stage_t||'');
+    settledAt=Number.isFinite(stageAt)?stageAt:now;}
+  if(currentStage&&!judgeStage(currentStage)&&
+     normalizedStage(currentStage)!=='settle'){
     const last=actual[actual.length-1];
     if(!last||last.stage!==currentStage){
       const stageAt=Date.parse(s.stage_t||'');
@@ -275,18 +280,16 @@ function timelineLayout(s,now,width){
         window._timelineClock=clock;}
       actual.push({stage:currentStage,role:stageRole(currentStage),start:clock.start,
         explicitCost:stageCost(s)});}}
-  const latest=actual[actual.length-1];
-  const judgedLatest=Boolean(latest&&judgeAt!=null&&judgeAt>=latest.start);
-  const activeJudge=judgeStage(currentStage)||judgedLatest||
-    (!currentStage&&judgeSeen&&!latest);
+  const activeJudge=judgeStage(currentStage)||
+    (!currentStage&&judgeSeen&&!actual.length);
   const blocks=actual.map((item,i)=>{
     const isLast=i===actual.length-1;
     const end=i+1<actual.length?actual[i+1].start:
-      (activeJudge&&judgeAt!=null?judgeAt:now);
+      (settledAt!=null?settledAt:now);
     return {...item,duration:Math.max(0,end-item.start),
-      state:isLast&&!activeJudge?'current':'completed'};});
+      state:isLast&&settledAt==null?'current':'completed'};});
   const start=actual.length?actual[0].start:now;
-  const elapsed=Math.max(0,now-start);
+  const elapsed=Math.max(0,(settledAt!=null?settledAt:now)-start);
   const totalCost=Number.isFinite(Number(s.admission_cost))?
     Math.max(0,Number(s.admission_cost)):0;
   const missing=blocks.filter(x=>x.explicitCost==null);
@@ -310,7 +313,7 @@ function timelineLayout(s,now,width){
   for(const block of blocks){const order=PIPELINE.findIndex(x=>x[1]===block.role);
     if(order>lastOrder)lastOrder=order;}
   const ghosts=[];
-  if(s.stage||rows.length){
+  if(settledAt==null&&(s.stage||rows.length)){
     for(let i=lastOrder+1;i<PIPELINE.length;i++){
       const [stage,role]=PIPELINE[i];if(!seenRoles.has(role))ghosts.push({stage,role,state:'ghost',
         duration:0,cost:0,estimated:false,rate:0,shade:0.18});}}

@@ -135,6 +135,20 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const secondNodes=[];walk($('timeline'),secondNodes);
       const secondFlash=secondNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
 
+      const midBuild={{admission:'mid12345',stage:'build',
+        stage_t:'2026-12-26T10:00:10Z',admission_cost:0.012,
+        judge_verdict:'AllGood',judge_verdict_t:'2026-12-26T10:01:00Z',
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:10Z',cost_usd:0.012}}]}};
+      const midNow=Date.parse('2026-12-26T10:02:00Z');
+      const mid=timelineLayout(midBuild,midNow,900);
+      const midLater=timelineLayout(midBuild,midNow+60000,900);
+      const settled={{...midBuild,stage:'settle',
+        stage_t:'2026-12-26T10:03:00Z',
+        timeline:[...midBuild.timeline,
+          {{stage:'settle',t:'2026-12-26T10:03:00Z'}}]}};
+      const settledLayout=timelineLayout(settled,midNow+300000,900);
+      const settledLater=timelineLayout(settled,midNow+600000,900);
+
       const shortState={{admission:'short123',stage:'build',
         stage_t:'2026-12-26T10:00:00Z',admission_cost:0.002,
         timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.002}}]}};
@@ -164,7 +178,13 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
         firstSteerFlash:(firstFlash.attrs.class||'').includes('verdict-flash'),
         secondSteerFlash:(secondFlash.attrs.class||'').includes('verdict-flash'),
         shortTexts:shortTexts.map(n=>n.textContent),shortFits,shortTitle,
-        shortWidth:short.actual[0].width}}));
+        shortWidth:short.actual[0].width,
+        midState:mid.actual[0].state,midWidth:mid.actual[0].width,
+        midLaterWidth:midLater.actual[0].width,
+        settledStates:settledLayout.actual.map(b=>b.state),
+        settledWidth:settledLayout.actual[0].width,
+        settledLaterWidth:settledLater.actual[0].width,
+        settledElapsed:settledLayout.elapsed}}));
     """
     result = subprocess.run([node, "-e", harness + script + check],
                             capture_output=True, text=True)
@@ -182,9 +202,17 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
     assert rendered["verdict"] == "Steer" and "Steer" in rendered["verdictText"]
     assert rendered["allGood"] == "AllGood"
     assert rendered["finalLabel"] == "AllGood" and "AllGood" in rendered["finalText"]
-    assert rendered["finalStates"] == ["completed"] * 5
-    assert not rendered["finalCurrent"]
-    assert rendered["finalLaterReview"] == pytest.approx(rendered["finalReview"])
+    # A verdict never closes a span: review stays current and growing.
+    assert rendered["finalStates"] == ["completed"] * 4 + ["current"]
+    assert rendered["finalCurrent"]
+    assert rendered["finalLaterReview"] > rendered["finalReview"]
+    # Mid-build AllGood: build stays current and keeps growing.
+    assert rendered["midState"] == "current"
+    assert rendered["midLaterWidth"] > rendered["midWidth"]
+    # Settle is the terminal signal that closes and freezes the span.
+    assert rendered["settledStates"] == ["completed"]
+    assert rendered["settledLaterWidth"] == pytest.approx(rendered["settledWidth"])
+    assert rendered["settledElapsed"] == 170000
     assert rendered["firstSteerFlash"] and rendered["secondSteerFlash"]
     assert "admission-strip" in rendered["classes"]
     assert any("$" in label for label in rendered["labels"])
