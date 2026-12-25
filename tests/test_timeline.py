@@ -59,8 +59,8 @@ def test_role_view_stripping_and_container_role_blocks():
       const roleView=[
         logItem('role=planner thinking: make a plan','planner'),
         logItem('role=planner narration: checking the issue')
-      ].map(line=>({role:line.role,text:line.text}));
-      logView='app';logGroups=[];
+      ].map(line=>({role:line.role,text:line.text,html:line.html}));
+      logView='app';logGroup=null;
       const root=new Element('div');
       [
         logItem('role=planner thinking: first'),
@@ -72,8 +72,15 @@ def test_role_view_stripping_and_container_role_blocks():
         role:block.dataset.role,className:block.className,
         label:block.children[0].textContent,count:block.children.length-1
       }));
+      const repeats=[
+        logItem('2026-12-26 10:00:00 INFO varsity.agent role=planner complete'),
+        logItem('2026-12-26 10:01:00,123 INFO varsity.agent role=planner complete'),
+        logItem('2026-12-26 10:02:00,123 INFO varsity.agent role=reviewer complete')
+      ];
       const unsafe=logItem('role=<img src=x onerror=alert(1)> <script>alert(1)</script>');
-      console.log(JSON.stringify({roleView,blocks,unsafeHtml:unsafe.html,
+      console.log(JSON.stringify({roleView,blocks,
+        repeatKeys:[repeats[0].key===repeats[1].key,repeats[0].key!==repeats[2].key],
+        groupFields:Object.keys(logGroup||{}).sort(),unsafeHtml:unsafe.html,
         unsafeRoleClass:roleClass(unsafe.role)}));
     """
     result = subprocess.run([node, "-e", harness + script + check],
@@ -84,6 +91,8 @@ def test_role_view_stripping_and_container_role_blocks():
         "make a plan", "checking the issue",
     ]
     assert all(line["role"] == "planner" for line in rendered["roleView"])
+    assert all("role=" not in line["html"] and "thinking" not in line["html"]
+               and "narration" not in line["html"] for line in rendered["roleView"])
     assert rendered["blocks"] == [
         {"role": "planner", "className": "role-block r-planner",
          "label": "planner", "count": 2},
@@ -92,6 +101,8 @@ def test_role_view_stripping_and_container_role_blocks():
         {"role": "planner", "className": "role-block r-planner",
          "label": "planner", "count": 1},
     ]
+    assert rendered["repeatKeys"] == [True, True]
+    assert rendered["groupFields"] == ["className", "role"]
     assert "<script>" not in rendered["unsafeHtml"]
     assert "&lt;script&gt;" in rendered["unsafeHtml"]
     assert rendered["unsafeRoleClass"] == ""

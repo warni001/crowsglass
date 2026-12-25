@@ -31,14 +31,14 @@ async function j(u){return (await fetch(u)).json()}
 function node(parent,id,label,sub,cls,onclick){
   const d=document.createElement('div');d.className='node '+cls;d.id='node-'+id;
   d.innerHTML=label+'<small>'+sub+'</small>';d.onclick=onclick;parent.appendChild(d);}
-let liveES=null,logView='app',logGroups=[];
+let liveES=null,logView='app',logGroup=null;
 function fmt(line){
   const lp=(window._s&&window._s.logs)||{};
   let s=line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   // Strip identifier noise: full dates, INFO, logger prefix, 32-hex
   // and UUID ids (first 8 kept), repo-qualified issue refs.
   // Log timestamps are UTC; show viewer's local time.
-  s=s.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}),\d{3} /,(m,d,t)=>
+  s=s.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:,\d+)? /,(m,d,t)=>
     new Date(d+'T'+t+'Z').toLocaleTimeString('en-GB')+' ');
   s=s.replace(/ INFO /,' ').replace(/ WARNING /,' WARN ');
   s=s.replace(/ varsity\.([\w.]+) /,' $1 ').replace(/ varsity /,' ');
@@ -99,16 +99,18 @@ function parseRoleLine(line,stripPrefix,roleHint){
   return {role,text};}
 function logItem(line,roleHint){
   const parsed=parseRoleLine(line,logView==='role',roleHint);
-  return {...parsed,html:fmt(parsed.text),
-    key:parsed.text.replace(/^\d{2}:\d{2}:\d{2} /,'')};}
-function appendLogGroup(groups,item){
-  const last=groups[groups.length-1];
-  if(item.role&&last&&last.role===item.role){last.items.push(item);return {group:last,fresh:false};}
-  const group={role:item.role||null,className:item.role?roleClass(item.role):'',items:[item]};
-  groups.push(group);return {group,fresh:true};}
+  const html=fmt(parsed.text);
+  const body=html.replace(/<span class="ts-c">[^<]*<\/span> ?/,'');
+  return {...parsed,html,key:JSON.stringify([parsed.role,body])};}
+function appendLogGroup(item){
+  const last=logGroup;
+  if(item.role&&last&&last.role===item.role)return {group:last,fresh:false};
+  const group={role:item.role||null,className:item.role?roleClass(item.role):''};
+  logGroup=group.role?group:null;
+  return {group,fresh:true};}
 function appendLogLine(root,item,html){
   const visible=logView==='role'?{...item,role:null}:item;
-  const {group,fresh}=appendLogGroup(logGroups,visible);
+  const {group,fresh}=appendLogGroup(visible);
   let row;
   if(group.role){
     let block;
@@ -125,7 +127,7 @@ function appendLogLine(root,item,html){
   row.innerHTML=html===undefined?item.html:html;return row;}
 async function showLogs(kind,name,nodeId){
   if(liveES){liveES.close();liveES=null;}
-  logView=kind;logGroups=[];window._lastLive=null;
+  logView=kind;logGroup=null;window._lastLive=null;
   $('logtitle').textContent='Logs — '+name+' (12h history, Log Analytics lag minutes; live stream appends)';
   $('logs').textContent='loading…';
   const rows=await j(`/api/logs?kind=${kind}&name=${encodeURIComponent(name)}&minutes=720`);
@@ -134,11 +136,11 @@ async function showLogs(kind,name,nodeId){
     .filter(l=>l.html);
   const collapsed=[];
   for(const line of lines){
-    const key=(line.role||'')+'\0'+line.key;
+    const key=line.key;
     const prev=collapsed[collapsed.length-1];
     if(prev&&prev.key===key)prev.n++;
     else collapsed.push({key,item:line,n:1});}
-  const logs=$('logs');logs.textContent='';logGroups=[];
+  const logs=$('logs');logs.textContent='';logGroup=null;
   for(const c of collapsed)
     appendLogLine(logs,c.item,c.item.html+(c.n>1?' <span class="dim">×'+c.n+'</span>':''));
   if(!collapsed.length)logs.textContent='no rows in 12h';
@@ -149,7 +151,7 @@ async function showLogs(kind,name,nodeId){
       appendLive(d.line);};}}
 function appendLive(line){
   const item=logItem(line);if(!item.html)return;
-  const key=(item.role||'')+'\0'+item.key;
+  const key=item.key;
   const last=window._lastLive;
   if(last&&last.key===key){last.n++;
     last.el.innerHTML='<span class="cost">live</span> '+item.html+' <span class="dim">×'+last.n+'</span>';}
