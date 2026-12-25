@@ -34,6 +34,8 @@ def test_auth_expiry_is_named_and_cleared_by_successful_poll(monkeypatch):
         subprocess.CompletedProcess(["az"], 1, "", "ERROR: Resource group not found"),
         subprocess.CompletedProcess(
             ["az"], 1, "", "ERROR: AADSTS700082: The refresh token has expired due to inactivity."),
+        subprocess.CompletedProcess(
+            ["az"], 1, "", "Please run 'az login' to setup account"),
         subprocess.CompletedProcess(["az"], 0, "[]", ""),
     ])
     monkeypatch.setattr(app.subprocess, "run", lambda *a, **k: next(results))
@@ -43,6 +45,9 @@ def test_auth_expiry_is_named_and_cleared_by_successful_poll(monkeypatch):
 
     state = app.fetch_state()
     assert state["status"] == "az login expired — run az login"
+
+    state = app.fetch_state()
+    assert state["status"] == "az login required — run az login"
 
     state = app.fetch_state()
     assert state["status"] == "live"
