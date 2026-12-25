@@ -20,6 +20,213 @@ def test_real_shapes():
     assert re.search(COST, settle) is None  # total excluded, no double count
 
 
+def test_fetch_state_attributes_cost_and_verdict_to_admission(monkeypatch):
+    import app
+
+    monkeypatch.setitem(app.CFG, "nodes", [])
+    admission = "5f8e913c"
+    rows = [
+        {"TimeGenerated": "2026-12-26T10:00:40Z",
+         "Log_s": f"trajectory judge verdict Steer admission={admission}"},
+        {"TimeGenerated": "2026-12-26T10:00:30Z",
+         "Log_s": f"trajectory judge verdict Steer admission={admission}"},
+        {"TimeGenerated": "2026-12-26T10:00:20Z",
+         "Log_s": f"role=builder admission={admission} cost_usd=0.020000"},
+        {"TimeGenerated": "2026-12-26T10:00:10Z",
+         "Log_s": f"stage build admission={admission} issue=octo-org/repo#8 start"},
+        {"TimeGenerated": "2026-12-26T10:00:05Z",
+         "Log_s": f"role=planner admission={admission} cost_usd=0.003000"},
+        {"TimeGenerated": "2026-12-26T10:00:00Z",
+         "Log_s": f"stage plan admission={admission} issue=octo-org/repo#8 start"},
+    ]
+    monkeypatch.setattr(app, "az", lambda *args: json.dumps(rows))
+
+    state = app.fetch_state()
+    assert [span["cost_usd"] for span in state["timeline"]] == [0.003, 0.02]
+    assert state["admission_cost"] == pytest.approx(0.023)
+    assert state["stage_t"] == "2026-12-26T10:00:10Z"
+    assert state["judge_verdict"] == "Steer"
+    assert state["judge_verdict_t"] == "2026-12-26T10:00:40Z"
+
+    monkeypatch.setattr(app, "live_banner", {})
+    monkeypatch.setattr(app, "latest_state", app.skeleton())
+    app.note_live_line(
+        f"2026-12-26 10:00:00 INFO varsity.pipeline stage plan admission={admission} issue=octo-org/repo#8")
+    app.note_live_line(
+        f"2026-12-26 10:00:30 INFO varsity.pipeline trajectory judge verdict AllGood admission={admission}")
+    assert app.latest_state["stage_t"] == "2026-12-26T10:00:00Z"
+    assert app.latest_state["judge_verdict"] == "AllGood"
+    assert app.latest_state["judge_verdict_t"] == "2026-12-26T10:00:30Z"
+
+
+def test_live_strip_width_states_judge_cycles_cost_and_legend():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is needed to exercise the inline browser renderer")
+    html = (Path(__file__).parents[1] / "index.html").read_text()
+    script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    harness = """
+      globalThis.window=globalThis;
+      class Element {
+        constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.text='';
+          this.scrollLeft=0;this.clientWidth=900;this.scrollWidth=0;
+          this.classList={toggle(){},add(){},remove(){}};}
+        set textContent(value){this.text=String(value);this.children=[];}
+        get textContent(){return this.text+this.children.map(x=>x.textContent||'').join('');}
+        appendChild(child){this.children.push(child);
+          if(this.tag==='div'&&child.attrs&&child.attrs.width)
+            this.scrollWidth=Math.max(this.scrollWidth,Number(child.attrs.width));
+          return child;}
+        setAttribute(name,value){this.attrs[name]=String(value);}
+        getBoundingClientRect(){return {width:900,height:20,left:0,right:900,top:0};}
+      }
+      const elements={};
+      globalThis.document={
+        getElementById:id=>elements[id]||(elements[id]=new Element('div')),
+        createElement:tag=>new Element(tag),
+        createElementNS:(ns,tag)=>new Element(tag),
+        createTextNode:text=>{const n=new Element('#text');n.textContent=text;return n;}
+      };
+      globalThis.fetch=()=>Promise.resolve({json:()=>({})});
+      globalThis.EventSource=class {close(){}};
+    """
+    state = {
+        "admission": "abc12345", "stage": "review", "repo": "octo-org/repo",
+        "issue": "octo-org/repo#8", "admission_cost": 0.023,
+        "judge_verdict": "Steer",
+        "timeline": [
+            {"stage": "plan", "t": "2026-12-26T10:00:00Z", "cost_usd": 0.002},
+            {"stage": "build", "t": "2026-12-26T10:00:10Z", "cost_usd": 0.012},
+            {"stage": "review", "t": "2026-12-26T10:00:30Z", "cost_usd": 0.002},
+            {"stage": "build", "t": "2026-12-26T10:00:35Z", "cost_usd": 0.006},
+            {"stage": "review", "t": "2026-12-26T10:00:45Z", "cost_usd": 0.001},
+        ],
+    }
+    check = f"""
+      const state={json.dumps(state)}, now=Date.parse('2026-12-26T10:00:50Z');
+      const layout=renderTimeline(state,now);renderHeader(state,layout);
+      const later=timelineLayout(state,now+10000,900);
+      const all=[];function walk(n,target){{target=target||all;target.push(n);
+        (n.children||[]).forEach(child=>walk(child,target));}}
+      walk($('timeline'));
+      const blocks=layout.blocks.map(b=>({{stage:b.stage,state:b.state,width:b.width,
+        cost:b.cost,rate:b.rate,shade:b.shade}}));
+      const classes=all.map(n=>n.attrs&&n.attrs.class||'');
+      const labels=all.map(n=>n.textContent||'');
+      const marker=all.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+      const cycles=all.filter(n=>(n.attrs&&n.attrs.class||'')==='cycle-return');
+      const link=$('stage').children.find(n=>n.tag==='a');
+
+      const finalState={{...state,judge_verdict:'AllGood',
+        judge_verdict_t:'2026-12-26T10:00:55Z'}};
+      const finalNow=Date.parse('2026-12-26T11:00:00Z');
+      const final=timelineLayout(finalState,finalNow,900);
+      const finalLater=timelineLayout(finalState,finalNow+10000,900);
+      renderTimeline(finalState,finalNow);
+      const finalNodes=[];walk($('timeline'),finalNodes);
+      const finalMarker=finalNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+      const firstSteer={{...finalState,judge_verdict:'Steer',
+        judge_verdict_t:'2026-12-26T10:00:56Z'}};
+      renderTimeline(firstSteer,finalNow);
+      const firstNodes=[];walk($('timeline'),firstNodes);
+      const firstFlash=firstNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+      const secondSteer={{...firstSteer,judge_verdict_t:'2026-12-26T10:00:57Z'}};
+      renderTimeline(secondSteer,finalNow+2000);
+      const secondNodes=[];walk($('timeline'),secondNodes);
+      const secondFlash=secondNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
+
+      const midBuild={{admission:'mid12345',stage:'build',
+        stage_t:'2026-12-26T10:00:10Z',admission_cost:0.012,
+        judge_verdict:'AllGood',judge_verdict_t:'2026-12-26T10:01:00Z',
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:10Z',cost_usd:0.012}}]}};
+      const midNow=Date.parse('2026-12-26T10:02:00Z');
+      const mid=timelineLayout(midBuild,midNow,900);
+      const midLater=timelineLayout(midBuild,midNow+60000,900);
+      const settled={{...midBuild,stage:'settle',
+        stage_t:'2026-12-26T10:03:00Z',
+        timeline:[...midBuild.timeline,
+          {{stage:'settle',t:'2026-12-26T10:03:00Z'}}]}};
+      const settledLayout=timelineLayout(settled,midNow+300000,900);
+      const settledLater=timelineLayout(settled,midNow+600000,900);
+
+      const shortState={{admission:'short123',stage:'build',
+        stage_t:'2026-12-26T10:00:00Z',admission_cost:0.002,
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.002}}]}};
+      const shortNow=Date.parse('2026-12-26T10:00:10Z');
+      const short=timelineLayout(shortState,shortNow,900);
+      renderTimeline(shortState,shortNow);
+      const shortNodes=[];walk($('timeline'),shortNodes);
+      const shortBlock=shortNodes.find(n=>n.attrs&&n.attrs['data-stage']==='build'&&
+        (n.attrs.class||'').includes('stage-block'));
+      const shortTexts=(shortBlock.children||[]).filter(n=>
+        ['block-label','block-meta'].includes(n.attrs.class));
+      const shortTitle=shortBlock.children.find(n=>n.tag==='title').textContent;
+      const shortFits=shortTexts.every(n=>n.textContent.length*
+        (n.attrs.class==='block-label'?7.2:6.6)<=short.actual[0].width-14);
+      console.log(JSON.stringify({{blocks,cycles:cycles.length,
+        verdict:marker&&marker.attrs['data-label'],verdictText:marker&&marker.textContent,
+        states:blocks.map(b=>b.state),labels,classes,linkHref:link&&link.href,
+        linkText:link&&link.textContent,header:$('stage').textContent,
+        laterReview:later.blocks.filter(b=>b.stage==='review'&&b.state==='current').slice(-1)[0].width,
+        allGood:verdictFrom('trajectory judge verdict AllGood'),
+        finalLabel:finalMarker&&finalMarker.attrs['data-label'],
+        finalText:finalMarker&&finalMarker.textContent,
+        finalStates:final.actual.map(b=>b.state),
+        finalCurrent:final.actual.some(b=>b.state==='current'),
+        finalReview:final.actual[final.actual.length-1].width,
+        finalLaterReview:finalLater.actual[finalLater.actual.length-1].width,
+        firstSteerFlash:(firstFlash.attrs.class||'').includes('verdict-flash'),
+        secondSteerFlash:(secondFlash.attrs.class||'').includes('verdict-flash'),
+        shortTexts:shortTexts.map(n=>n.textContent),shortFits,shortTitle,
+        shortWidth:short.actual[0].width,
+        midState:mid.actual[0].state,midWidth:mid.actual[0].width,
+        midLaterWidth:midLater.actual[0].width,
+        settledStates:settledLayout.actual.map(b=>b.state),
+        settledWidth:settledLayout.actual[0].width,
+        settledLaterWidth:settledLater.actual[0].width,
+        settledElapsed:settledLayout.elapsed}}));
+    """
+    result = subprocess.run([node, "-e", harness + script + check],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    rendered = json.loads(result.stdout)
+
+    blocks = rendered["blocks"]
+    assert blocks[1]["width"] == pytest.approx(2 * blocks[0]["width"])
+    assert [block["state"] for block in blocks] == [
+        "completed", "completed", "completed", "completed", "current", "ghost",
+    ]
+    assert blocks[1]["shade"] > blocks[0]["shade"]  # higher cost/second is darker
+    assert rendered["laterReview"] > blocks[4]["width"]
+    assert "animation:active-tick" in html
+    assert rendered["verdict"] == "Steer" and "Steer" in rendered["verdictText"]
+    assert rendered["allGood"] == "AllGood"
+    assert rendered["finalLabel"] == "AllGood" and "AllGood" in rendered["finalText"]
+    # A verdict never closes a span: review stays current and growing.
+    assert rendered["finalStates"] == ["completed"] * 4 + ["current"]
+    assert rendered["finalCurrent"]
+    assert rendered["finalLaterReview"] > rendered["finalReview"]
+    # Mid-build AllGood: build stays current and keeps growing.
+    assert rendered["midState"] == "current"
+    assert rendered["midLaterWidth"] > rendered["midWidth"]
+    # Settle is the terminal signal that closes and freezes the span.
+    assert rendered["settledStates"] == ["completed"]
+    assert rendered["settledLaterWidth"] == pytest.approx(rendered["settledWidth"])
+    assert rendered["settledElapsed"] == 170000
+    assert rendered["firstSteerFlash"] and rendered["secondSteerFlash"]
+    assert "admission-strip" in rendered["classes"]
+    assert any("$" in label for label in rendered["labels"])
+    assert rendered["cycles"] == 2
+    assert "planner" in rendered["labels"] and "reviewer" in rendered["labels"]
+    assert "current / ticking" in rendered["labels"] and "unreached" in rendered["labels"]
+    assert rendered["shortWidth"] == pytest.approx(35)
+    assert rendered["shortFits"] and "10s" in rendered["shortTitle"]
+    assert "$0.0020" in rendered["shortTitle"]
+    assert rendered["linkText"] == "octo-org/repo#8"
+    assert rendered["linkHref"] == "https://github.com/octo-org/repo/issues/8"
+    assert "$0.023000 total" in rendered["header"] and "elapsed 50s" in rendered["header"]
+
+
 def test_fetch_logs_preserves_role_and_original_log(monkeypatch):
     import app
 
