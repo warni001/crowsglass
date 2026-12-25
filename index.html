@@ -15,6 +15,7 @@
 .steer{background:#3a2a55;border-radius:3px;padding:0 3px}
 .ok-c{color:#7e7;font-weight:600}
 #stage{font-size:15px;margin:6px 0;padding:6px 10px;border-radius:8px;transition:background 1s}
+#stage a{color:inherit}
 #stage.flash{background:#2a4d2a}
 .role-block{border-left:2px solid currentColor;padding-left:6px;margin:3px 0}
 .role-label{display:block;font-weight:700}.log-line{display:block}</style></head><body>
@@ -186,8 +187,21 @@ function render(s){
   window._s=s;
   const authWarning=s.status_code==='az_auth_expired'||
     s.status_code==='az_auth_required';
-  $('stage').classList.toggle('warn',authWarning);
-  $('stage').textContent=authWarning?s.status:(s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)'));
+  const banner=$('stage');
+  banner.classList.toggle('warn',authWarning);
+  if(authWarning)banner.textContent=s.status;
+  else if(s.stage){
+    const issue=s.issue||'';
+    const ref=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)#([0-9]+)$/.exec(issue);
+    banner.textContent=`stage: ${s.stage} · `;
+    if(ref&&s.repo===ref[1]+'/'+ref[2]){
+      const link=document.createElement('a');
+      link.href=`https://github.com/${s.repo}/issues/${ref[3]}`;
+      link.textContent=issue;banner.appendChild(link);
+    }else banner.appendChild(document.createTextNode(issue));
+    banner.appendChild(document.createTextNode(
+      ` · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`));
+  }else banner.textContent=s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)';
   const spans=[];for(const x of s.timeline||[]){
     if(spans.length&&spans[spans.length-1].stage===x.stage)continue;
     spans.push({stage:x.stage,t:new Date(x.t)});}
