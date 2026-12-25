@@ -163,7 +163,32 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const shortTitle=shortBlock.children.find(n=>n.tag==='title').textContent;
       const shortFits=shortTexts.every(n=>n.textContent.length*
         (n.attrs.class==='block-label'?7.2:6.6)<=short.actual[0].width-14);
+      const longState={{admission:'long1234',stage:'build',admission_cost:0.5,
+        timeline:[{{stage:'workspace',t:'2026-12-26T09:00:00Z',cost_usd:0}},
+          {{stage:'plan',t:'2026-12-26T09:30:00Z',cost_usd:0.001}},
+          {{stage:'build',t:'2026-12-26T09:30:01Z',cost_usd:0.4}}]}};
+      const long=timelineLayout(longState,Date.parse('2026-12-26T11:00:00Z'),900);
+      renderTimeline(longState,Date.parse('2026-12-26T11:00:00Z'));
+      const longNodes=[];walk($('timeline'),longNodes);
+      const shipState={{admission:'ship1234',stage:'ship',
+        stage_t:'2026-12-26T10:05:00Z',admission_cost:0.02,
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.01}},
+          {{stage:'review',t:'2026-12-26T10:04:00Z',cost_usd:0.01}},
+          {{stage:'ship',t:'2026-12-26T10:05:00Z'}}]}};
+      const ship=timelineLayout(shipState,Date.parse('2026-12-26T10:30:00Z'),900);
+      const shipLater=timelineLayout(shipState,Date.parse('2026-12-26T11:30:00Z'),900);
       console.log(JSON.stringify({{blocks,cycles:cycles.length,
+        shareSum:layout.blocks.reduce((a,b)=>a+b.share,0),
+        canvas:layout.canvasWidth,longCanvas:long.canvasWidth,
+        longShareSum:long.blocks.reduce((a,b)=>a+b.share,0),
+        longRight:Math.max(...long.blocks.map(b=>b.x+b.width)),
+        longStages:long.blocks.map(b=>b.stage),longStates:long.blocks.map(b=>b.state),
+        workspaceShare:(long.blocks.find(b=>b.stage==='workspace')||{{}}).share,
+        contrast:longNodes.some(n=>(n.attrs.class||'').includes('contrast-dark')),
+        shipStages:ship.blocks.map(b=>b.stage),shipStates:ship.blocks.map(b=>b.state),
+        shipWidth:ship.blocks[ship.blocks.length-1].width,
+        shipLaterWidth:shipLater.blocks[shipLater.blocks.length-1].width,
+        shipReviewDur:ship.actual[1].duration,
         verdict:marker&&marker.attrs['data-label'],verdictText:marker&&marker.textContent,
         states:blocks.map(b=>b.state),labels,classes,linkHref:link&&link.href,
         linkText:link&&link.textContent,header:$('stage').textContent,
@@ -179,7 +204,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
         secondSteerFlash:(secondFlash.attrs.class||'').includes('verdict-flash'),
         shortTexts:shortTexts.map(n=>n.textContent),shortFits,shortTitle,
         shortWidth:short.actual[0].width,
-        midState:mid.actual[0].state,midWidth:mid.actual[0].width,
+        midState:mid.actual[0].state,midWidth:mid.actual[0].width,midDur:mid.actual[0].duration,midLaterDur:midLater.actual[0].duration,
         midLaterWidth:midLater.actual[0].width,
         settledStates:settledLayout.actual.map(b=>b.state),
         settledWidth:settledLayout.actual[0].width,
@@ -208,7 +233,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
     assert rendered["finalLaterReview"] > rendered["finalReview"]
     # Mid-build AllGood: build stays current and keeps growing.
     assert rendered["midState"] == "current"
-    assert rendered["midLaterWidth"] > rendered["midWidth"]
+    assert rendered["midLaterDur"] > rendered["midDur"]  # relative width, duration ticks
     # Settle is the terminal signal that closes and freezes the span.
     assert rendered["settledStates"] == ["completed"]
     assert rendered["settledLaterWidth"] == pytest.approx(rendered["settledWidth"])
@@ -219,7 +244,22 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
     assert rendered["cycles"] == 2
     assert "planner" in rendered["labels"] and "reviewer" in rendered["labels"]
     assert "current / ticking" in rendered["labels"] and "unreached" in rendered["labels"]
-    assert rendered["shortWidth"] == pytest.approx(35)
+    assert rendered["shortWidth"] > 35  # relative share of container, not 3.5px/s
+    assert rendered["shareSum"] == pytest.approx(1)
+    assert rendered["canvas"] == 900
+    # Long admission fits container; shares sum to 1; nothing off-edge.
+    assert rendered["longCanvas"] == 900
+    assert rendered["longShareSum"] == pytest.approx(1)
+    assert rendered["longRight"] <= 900
+    assert rendered["workspaceShare"] <= 0.15 + 1e-9
+    # Sub-2s plan collapsed into one labeled marker.
+    assert "marker" in rendered["longStates"]
+    assert rendered["contrast"]  # dark-on-bright current label class
+    # Ship is a terminal marker: no audit ghost, width does not grow.
+    assert rendered["shipStages"] == ["build", "review", "ship"]
+    assert rendered["shipStates"] == ["completed", "completed", "marker"]
+    assert rendered["shipLaterWidth"] == pytest.approx(rendered["shipWidth"])
+    assert rendered["shipReviewDur"] == 60000
     assert rendered["shortFits"] and "10s" in rendered["shortTitle"]
     assert "$0.0020" in rendered["shortTitle"]
     assert rendered["linkText"] == "octo-org/repo#8"

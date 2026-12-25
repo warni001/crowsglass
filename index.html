@@ -4,8 +4,8 @@
 .node{display:inline-block;position:relative;border:1px solid #555;border-radius:8px;padding:10px 14px;margin:6px;cursor:pointer;background:#1c1c1c}
 .node:hover{border-color:#8cf}.live{border-color:#4c4;box-shadow:0 0 8px #4c44}
 .dim{opacity:.45}small{display:block;color:#999}h3{color:#8cf}
-#timeline{color:#8cf;font-family:ui-monospace,monospace;font-size:12px;margin:6px 0;overflow-x:auto;padding-bottom:4px}
-#timeline>svg{display:block;max-width:none;position:static;inset:auto;width:auto;height:auto;pointer-events:auto}
+#timeline{color:#8cf;font-family:ui-monospace,monospace;font-size:12px;margin:6px 0;overflow:hidden;padding-bottom:4px}
+#timeline>svg{display:block;position:static;inset:auto;width:100%;height:auto;pointer-events:auto}
 #logs{white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;background:#000;padding:12px;border-radius:8px;max-height:55vh;overflow:auto}
 .cost{color:#fd6;font-weight:600}.err{color:#f66}.warn{color:#fa3}
 .r-planner{color:#6cf}.r-builder{color:#7e7}.r-reviewer{color:#f8c}
@@ -39,6 +39,9 @@
 .stage-block.ghost .block-fill{fill:none;stroke-width:1.5;stroke-dasharray:6 4}
 .block-label{fill:currentColor;font-size:12px;font-weight:700}
 .block-meta{fill:#ddd;font-size:11px}
+.stage-block.current .block-label.contrast-dark{fill:#111}
+.stage-block.current .block-meta.contrast-dark{fill:#222}
+.stage-block.marker .block-fill{fill:#888;stroke:#888}
 .cycle-arc{fill:none;stroke:#f8c;stroke-width:1.6;stroke-dasharray:4 3;opacity:.9}
 .cycle-badge circle{fill:#241722;stroke:#f8c;stroke-width:1}
 .cycle-badge text{fill:#fff;font-size:10px;font-weight:700;text-anchor:middle;dominant-baseline:central}
@@ -247,9 +250,11 @@ function timelineLayout(s,now,width){
     ...x,stage:String(x.stage),start:Date.parse(x.t),order:i}));
   rows.forEach(x=>{if(!Number.isFinite(x.start))x.start=now;});
   rows.sort((a,b)=>a.start-b.start||a.order-b.order);
-  const actual=[];let judgeSeen=false,settledAt=null;
+  const actual=[];let judgeSeen=false,settledAt=null,terminal=null;
   for(const row of rows){
     if(normalizedStage(row.stage)==='settle'){settledAt=row.start;continue;}
+    if(['ship','audit'].includes(normalizedStage(row.stage))){
+      terminal={stage:row.stage,start:row.start};continue;}
     if(judgeStage(row.stage)){
       judgeSeen=true;continue;}
     const last=actual[actual.length-1];
@@ -267,8 +272,12 @@ function timelineLayout(s,now,width){
   if(normalizedStage(currentStage)==='settle'&&settledAt==null){
     const stageAt=Date.parse(s.stage_t||'');
     settledAt=Number.isFinite(stageAt)?stageAt:now;}
+  if(['ship','audit'].includes(normalizedStage(currentStage))&&!terminal){
+    const stageAt=Date.parse(s.stage_t||'');
+    terminal={stage:currentStage,start:Number.isFinite(stageAt)?stageAt:now};}
   if(currentStage&&!judgeStage(currentStage)&&
-     normalizedStage(currentStage)!=='settle'){
+     normalizedStage(currentStage)!=='settle'&&
+     !['ship','audit'].includes(normalizedStage(currentStage))){
     const last=actual[actual.length-1];
     if(!last||last.stage!==currentStage){
       const stageAt=Date.parse(s.stage_t||'');
@@ -285,9 +294,9 @@ function timelineLayout(s,now,width){
   const blocks=actual.map((item,i)=>{
     const isLast=i===actual.length-1;
     const end=i+1<actual.length?actual[i+1].start:
-      (settledAt!=null?settledAt:now);
+      (settledAt!=null?settledAt:terminal?terminal.start:now);
     return {...item,duration:Math.max(0,end-item.start),
-      state:isLast&&settledAt==null?'current':'completed'};});
+      state:isLast&&settledAt==null&&!terminal?'current':'completed'};});
   const start=actual.length?actual[0].start:now;
   const elapsed=Math.max(0,(settledAt!=null?settledAt:now)-start);
   const totalCost=Number.isFinite(Number(s.admission_cost))?
@@ -313,28 +322,68 @@ function timelineLayout(s,now,width){
   for(const block of blocks){const order=PIPELINE.findIndex(x=>x[1]===block.role);
     if(order>lastOrder)lastOrder=order;}
   const ghosts=[];
-  if(settledAt==null&&(s.stage||rows.length)){
+  if(settledAt==null&&!terminal&&(s.stage||rows.length)){
     for(let i=lastOrder+1;i<PIPELINE.length;i++){
       const [stage,role]=PIPELINE[i];if(!seenRoles.has(role))ghosts.push({stage,role,state:'ghost',
         duration:0,cost:0,estimated:false,rate:0,shade:0.18});}}
-  let cursor=12;const gap=8,ghostWidth=132,pxPerSecond=3.5;
-  for(const block of blocks){block.x=cursor;block.width=block.duration/1000*pxPerSecond;
+  // Collapse consecutive sub-2s completed stages into one marker.
+  const display=[];
+  for(const block of blocks){
+    const last=display[display.length-1];
+    if(block.state==='completed'&&block.duration<2000){
+      if(last&&last.state==='marker'&&last.collapsed){
+        last.stage+='+'+block.stage;last.duration+=block.duration;
+        last.cost+=block.cost;last.detail+='; '+block.stage+' '+
+          dur(block.duration)+', '+costLabel(block.cost,block.estimated);
+        continue;}
+      display.push({...block,state:'marker',collapsed:true,role:'',
+        detail:block.stage+' '+dur(block.duration)+', '+
+          costLabel(block.cost,block.estimated)});
+      continue;}
+    display.push(block);}
+  if(terminal)display.push({stage:terminal.stage,role:stageRole(terminal.stage),
+    start:terminal.start,duration:0,cost:0,estimated:false,rate:0,shade:0.5,
+    state:'marker',terminal:true,detail:terminal.stage+' (terminal)'});
+  const allBlocks=display.concat(ghosts);
+  // Relative shares of container width; never fixed px/sec.
+  const canvasWidth=Math.max(280,Number(width)||900);
+  const gap=8,inner=canvasWidth-24;
+  const avail=Math.max(0,inner-gap*Math.max(0,allBlocks.length-1));
+  for(const block of allBlocks){
+    if(block.state==='ghost')block.share=0.10;
+    else if(block.state==='marker')block.share=0.08;
+    else block.share=null;}
+  const fixed=allBlocks.reduce((sum,x)=>sum+(x.share||0),0);
+  const regular=allBlocks.filter(x=>x.share==null);
+  let rest=Math.max(0,1-fixed);
+  const totalDur=regular.reduce((sum,x)=>sum+x.duration,0);
+  for(const block of regular)
+    block.share=rest*(totalDur?block.duration/totalDur:1/Math.max(1,regular.length));
+  // Workspace capped at 15% share; excess redistributed by duration.
+  for(const block of regular){
+    if(normalizedStage(block.stage)==='workspace'&&block.share>0.15){
+      const excess=block.share-0.15;block.share=0.15;
+      const others=regular.filter(x=>x!==block);
+      const otherDur=others.reduce((sum,x)=>sum+x.duration,0);
+      for(const other of others)
+        other.share+=excess*(otherDur?other.duration/otherDur:1/Math.max(1,others.length));}}
+  const shareSum=allBlocks.reduce((sum,x)=>sum+x.share,0);
+  if(shareSum>0)for(const block of allBlocks)block.share/=shareSum;
+  let cursor=12;
+  for(const block of allBlocks){block.x=cursor;block.width=block.share*avail;
     cursor+=block.width+gap;}
-  for(const ghost of ghosts){ghost.x=cursor;ghost.width=ghostWidth;cursor+=ghostWidth+gap;}
-  const allBlocks=blocks.concat(ghosts);
-  const reviewer=blocks.map((x,i)=>x.role==='reviewer'?i:-1).filter(i=>i>=0);
+  const reviewer=display.map((x,i)=>x.role==='reviewer'?i:-1).filter(i=>i>=0);
   const cycles=[];
   for(const i of reviewer){
     let nextBuilder=-1;
-    for(let j=i+1;j<blocks.length;j++)if(blocks[j].role==='builder'){nextBuilder=j;break;}
+    for(let j=i+1;j<display.length;j++)if(display[j].role==='builder'){nextBuilder=j;break;}
     if(nextBuilder>=0)cycles.push({from:i,to:nextBuilder});
     else if(verdict==='Steer'){
-      let prevBuilder=-1;for(let j=i-1;j>=0;j--)if(blocks[j].role==='builder'){prevBuilder=j;break;}
+      let prevBuilder=-1;for(let j=i-1;j>=0;j--)if(display[j].role==='builder'){prevBuilder=j;break;}
       if(prevBuilder>=0&&i===reviewer[reviewer.length-1])cycles.push({from:i,to:prevBuilder});}}
   cycles.forEach((cycle,i)=>cycle.count=i+1);
   let builderIndex=-1;for(let i=0;i<allBlocks.length;i++)if(allBlocks[i].role==='builder')builderIndex=i;
-  const canvasWidth=Math.max(Number(width)||900,cursor+8);
-  return {blocks:allBlocks,actual:blocks,cycles,elapsed,totalCost,canvasWidth,
+  return {blocks:allBlocks,actual:display,cycles,elapsed,totalCost,canvasWidth,
     judge:{visible:judgeSeen||Boolean(s.stage||rows.length),verdict,active:activeJudge,builderIndex}};}
 function svgElement(tag,attrs,text){
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -365,8 +414,7 @@ function renderLegend(root){
   root.appendChild(legend);}
 function renderTimeline(s,now){
   now=now==null?Date.now():now;
-  const root=$('timeline'),oldScroll=root.scrollLeft||0;
-  const wasAtEnd=!root.scrollWidth||oldScroll+(root.clientWidth||0)>=root.scrollWidth-4;
+  const root=$('timeline');
   const bounds=root.getBoundingClientRect?root.getBoundingClientRect():{width:900};
   const layout=timelineLayout(s,now,bounds.width||900);
   root.textContent='';root.setAttribute('aria-label','Live admission pipeline');
@@ -409,16 +457,17 @@ function renderTimeline(s,now){
     const group=svgElement('g',{class:'judge-sidecar r-judge'+(flashing?' verdict-flash':''),
       'data-label':label,'data-verdict':layout.judge.verdict||'',
       'aria-label':layout.judge.verdict?'Judge verdict '+layout.judge.verdict:'Judge'});
-    const x=center-boxW/2,y=7;
+    const x=Math.max(4,Math.min(layout.canvasWidth-boxW-4,center-boxW/2)),y=7;
     group.appendChild(svgElement('rect',{class:'judge-box',x,y,width:boxW,height:34,rx:7}));
     group.appendChild(svgElement('text',{class:'judge-label',x:center,y:y+13},'JUDGE'));
     group.appendChild(svgElement('text',{class:'judge-verdict',x:center,y:y+27},
       layout.judge.verdict||'waiting'));
     svg.appendChild(group);}
   for(const block of layout.blocks){
-    const meta=block.state==='ghost'?'not reached':
+    const meta=block.state==='ghost'?'not reached':block.terminal?block.stage:
       dur(block.duration)+' · '+costLabel(block.cost,block.estimated);
     const full=block.state==='ghost'?block.stage+' not reached':
+      block.detail?block.detail:
       `${block.stage}: ${dur(block.duration)}, ${costLabel(block.cost,block.estimated)}`;
     const group=svgElement('g',{class:'stage-block '+(block.role?'r-'+block.role+' ':'')+block.state,
       'data-stage':block.stage,'data-state':block.state,
@@ -429,13 +478,12 @@ function renderTimeline(s,now){
       ...(block.state==='ghost'?{x:block.x,y:blockY,width:block.width,height:blockH}:
         {'fill-opacity':block.shade})}));
     group.appendChild(svgElement('title',{},full));
-    group.appendChild(svgElement('text',{class:'block-label',x:block.x+7,y:blockY+22},
+    group.appendChild(svgElement('text',{class:'block-label'+(block.state==='current'?' contrast-dark':''),x:block.x+7,y:blockY+22},
       fitBlockText(block.stage,block.width,7.2)));
-    group.appendChild(svgElement('text',{class:'block-meta',x:block.x+7,y:blockY+42},
+    group.appendChild(svgElement('text',{class:'block-meta'+(block.state==='current'?' contrast-dark':''),x:block.x+7,y:blockY+42},
       fitBlockText(meta,block.width,6.6)));
     svg.appendChild(group);}
   root.appendChild(svg);renderLegend(root);
-  root.scrollLeft=wasAtEnd?Math.max(0,(root.scrollWidth||0)-(root.clientWidth||0)):oldScroll;
   return layout;}
 function renderHeader(s,layout){
   const banner=$('stage'),authWarning=s.status_code==='az_auth_expired'||

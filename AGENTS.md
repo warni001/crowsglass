@@ -19,3 +19,9 @@ Briefs to coding subagents carry ponytail verbatim from the file.
 - Config-defined everything: nodes, roles, platform, log formatting.
 - Modular: poller, bus, parser, transport, frontend separate.
 - Localhost viewer; no shipped credentials; viewer's own cloud login.
+- Web layout relative (%, fr, flex, viewBox scaling); fixed px only
+  for borders/icons, never px-per-second or fixed-width timelines.
+- Text contrast dark-on-bright / light-on-dark in every state.
+- Nothing overflows its container at any duration or window size;
+  test a long admission.
+- UI ship claims need a screenshot check, or admit blind.
