@@ -12,7 +12,7 @@ import app
 def render_banner(state):
     node = shutil.which("node")
     if not node:
-        pytest.skip("Node.js is needed to exercise the inline browser renderer")
+        pytest.fail("Node.js is required to exercise the inline browser renderer")
     html = (Path(__file__).parents[1] / "index.html").read_text()
     script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
     harness = """
@@ -51,19 +51,28 @@ def test_skeleton_shows_config_topology():
     assert s["nodes"] and s["status"].startswith("waiting")
 
 
-def test_fetch_state_keeps_repo_and_renders_issue_link(monkeypatch):
+@pytest.mark.parametrize(
+    ("issue", "repo", "href"),
+    [
+        ("warni001/crowsglass#6", "warni001/crowsglass",
+         "https://github.com/warni001/crowsglass/issues/6"),
+        ("octo-org/.github#6", "octo-org/.github",
+         "https://github.com/octo-org/.github/issues/6"),
+    ],
+)
+def test_fetch_state_keeps_repo_and_renders_issue_link(monkeypatch, issue, repo, href):
     monkeypatch.setitem(app.CFG, "nodes", [])
     rows = [{"TimeGenerated": "2026-12-26T10:00:00Z",
              "Log_s": "INFO varsity.pipeline stage plan admission=5f8e913c "
-                     "issue=warni001/crowsglass#6 start"}]
+                     f"issue={issue} start"}]
     monkeypatch.setattr(app, "az", lambda *args: json.dumps(rows))
 
     state = app.fetch_state()
-    assert state["issue"] == "warni001/crowsglass#6"
-    assert state["repo"] == "warni001/crowsglass"
+    assert state["issue"] == issue
+    assert state["repo"] == repo
     rendered = render_banner(state)
-    assert rendered["issue"] == "warni001/crowsglass#6"
-    assert rendered["href"] == "https://github.com/warni001/crowsglass/issues/6"
+    assert rendered["issue"] == issue
+    assert rendered["href"] == href
 
 
 def test_fetch_state_never_raises_without_az_or_roles(monkeypatch):

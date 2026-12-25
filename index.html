@@ -192,7 +192,7 @@ function render(s){
   if(authWarning)banner.textContent=s.status;
   else if(s.stage){
     const issue=s.issue||'';
-    const ref=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)#([0-9]+)$/.exec(issue);
+    const ref=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9.][A-Za-z0-9._-]*)#([0-9]+)$/.exec(issue);
     banner.textContent=`stage: ${s.stage} · `;
     if(ref&&s.repo===ref[1]+'/'+ref[2]){
       const link=document.createElement('a');

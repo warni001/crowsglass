@@ -30,7 +30,7 @@ AZ_AUTH_EXPIRED_RE = re.compile(
 AZ_AUTH_REQUIRED_RE = re.compile(
     r"\bPlease run ['\"]?az login['\"]? to setup account\b", re.IGNORECASE)
 _ISSUE_REF_RE = re.compile(
-    r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)#([0-9]+)")
+    r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9.][A-Za-z0-9._-]*)#([0-9]+)")
 
 
 def _issue_repo(issue):
