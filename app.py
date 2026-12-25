@@ -133,6 +133,7 @@ def fetch_state():
 
 def fetch_logs(kind, name, minutes):
     p = CFG["platform"]
+    name = name.replace("'", "''")
     where = (f"Log_s contains 'role={name}' or Log_s contains 'stage {name}'" if kind == "role"
              else f"ContainerAppName_s == '{name}'")
     q = (f"ContainerAppConsoleLogs_CL | where TimeGenerated > ago({minutes}m) "
@@ -141,8 +142,14 @@ def fetch_logs(kind, name, minutes):
     raw = az("monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
              "--analytics-query", q, "-o", "json")
     try:
-        return [{"t": r["TimeGenerated"], "app": r["ContainerAppName_s"], "log": r["Log_s"]}
-                for r in json.loads(raw)]
+        rows = json.loads(raw)
+        out = []
+        for r in rows:
+            log = r["Log_s"]
+            role = re.search(r"\brole=([^\s]+)", log)
+            out.append({"t": r["TimeGenerated"], "app": r["ContainerAppName_s"],
+                        "role": role.group(1) if role else None, "log": log})
+        return out
     except Exception:
         return []
 

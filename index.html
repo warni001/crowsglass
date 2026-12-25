@@ -15,7 +15,9 @@
 .steer{background:#3a2a55;border-radius:3px;padding:0 3px}
 .ok-c{color:#7e7;font-weight:600}
 #stage{font-size:15px;margin:6px 0;padding:6px 10px;border-radius:8px;transition:background 1s}
-#stage.flash{background:#2a4d2a}</style></head><body>
+#stage.flash{background:#2a4d2a}
+.role-block{border-left:2px solid currentColor;padding-left:6px;margin:3px 0}
+.role-label{display:block;font-weight:700}.log-line{display:block}</style></head><body>
 <h2>CrowsGlass — live</h2><div id="stage"></div><div id="timeline"></div>
 <div id="topo"><svg id="edges"></svg>
 <h3>Roles</h3><div id="roles"></div>
@@ -29,10 +31,10 @@ async function j(u){return (await fetch(u)).json()}
 function node(parent,id,label,sub,cls,onclick){
   const d=document.createElement('div');d.className='node '+cls;d.id='node-'+id;
   d.innerHTML=label+'<small>'+sub+'</small>';d.onclick=onclick;parent.appendChild(d);}
-let liveES=null;
+let liveES=null,logView='app',logGroups=[];
 function fmt(line){
   const lp=(window._s&&window._s.logs)||{};
-  let s=line.replace(/</g,'&lt;');
+  let s=line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   // Strip identifier noise: full dates, INFO, logger prefix, 32-hex
   // and UUID ids (first 8 kept), repo-qualified issue refs.
   // Log timestamps are UTC; show viewer's local time.
@@ -83,42 +85,76 @@ function fmt(line){
   if(!/log_clears/.test(s)&&(/\bERROR\b/.test(s)||/error=(?!-(\s|$))/.test(s)))
     s='<span class="err">'+s+'</span>';
   return s;}
+const ROLE_CLASSES={planner:'r-planner',builder:'r-builder',reviewer:'r-reviewer',
+  auditor:'r-auditor',judge:'r-judge'};
+function roleClass(role){return ROLE_CLASSES[role]||'';}
+function parseRoleLine(line,stripPrefix,roleHint){
+  const match=/\brole=([^\s]+)/i.exec(line);
+  const role=roleHint||(match&&match[1])||null;
+  let text=line;
+  if(stripPrefix)
+    text=text.replace(/\brole=[^\s]+[ \t]+(?:thinking|narration)\b:?[ \t]*/gi,'');
+  text=text.replace(/[ \t]*\brole=[^\s]+/gi,'');
+  if(match&&/^[ \t]*\brole=/.test(line))text=text.replace(/^[ \t]+/,'');
+  return {role,text};}
+function logItem(line,roleHint){
+  const parsed=parseRoleLine(line,logView==='role',roleHint);
+  return {...parsed,html:fmt(parsed.text),
+    key:parsed.text.replace(/^\d{2}:\d{2}:\d{2} /,'')};}
+function appendLogGroup(groups,item){
+  const last=groups[groups.length-1];
+  if(item.role&&last&&last.role===item.role){last.items.push(item);return {group:last,fresh:false};}
+  const group={role:item.role||null,className:item.role?roleClass(item.role):'',items:[item]};
+  groups.push(group);return {group,fresh:true};}
+function appendLogLine(root,item,html){
+  const visible=logView==='role'?{...item,role:null}:item;
+  const {group,fresh}=appendLogGroup(logGroups,visible);
+  let row;
+  if(group.role){
+    let block;
+    if(fresh){
+      block=document.createElement('div');
+      block.className='role-block'+(group.className?' '+group.className:'');
+      block.dataset.role=group.role;
+      const label=document.createElement('span');label.className='role-label';
+      label.textContent=group.role;block.appendChild(label);root.appendChild(block);
+    }else block=root.lastElementChild;
+    row=document.createElement('div');row.className='log-line';block.appendChild(row);
+  }else{
+    row=document.createElement('div');row.className='log-line';root.appendChild(row);}
+  row.innerHTML=html===undefined?item.html:html;return row;}
 async function showLogs(kind,name,nodeId){
   if(liveES){liveES.close();liveES=null;}
+  logView=kind;logGroups=[];window._lastLive=null;
   $('logtitle').textContent='Logs — '+name+' (12h history, Log Analytics lag minutes; live stream appends)';
   $('logs').textContent='loading…';
   const rows=await j(`/api/logs?kind=${kind}&name=${encodeURIComponent(name)}&minutes=720`);
-  const lp=(window._s&&window._s.logs)||{};
-  const cost=new RegExp('('+ (lp.cost_pattern||'cost_usd=[0-9.]+') +')','g');
-  const err=new RegExp(lp.error_pattern||'ERROR','i');
-  // Collapse consecutive repeats (same line, new timestamp) to ×N.
   const lines=rows.slice().sort((a,b)=>a.t<b.t?-1:1)
-    .map(r=>(/^\d{4}-/.test(r.log)?'':new Date(r.t).toLocaleTimeString('en-GB')+' ')+fmt(r.log))
-    .filter(Boolean);
+    .map(r=>logItem((/^\d{4}-/.test(r.log)?'':new Date(r.t).toLocaleTimeString('en-GB')+' ')+r.log,r.role))
+    .filter(l=>l.html);
   const collapsed=[];
-  for(const l of lines){
-    const key=l.replace(/^\d{2}:\d{2}:\d{2} /,'');
+  for(const line of lines){
+    const key=(line.role||'')+'\0'+line.key;
     const prev=collapsed[collapsed.length-1];
     if(prev&&prev.key===key)prev.n++;
-    else collapsed.push({key,html:l,n:1});}
-  $('logs').innerHTML=collapsed.map(c=>c.html+(c.n>1?' <span class="dim">×'+c.n+'</span>':''))
-    .join('\n')||'no rows in 12h';
-  window._lastLive=null;
+    else collapsed.push({key,item:line,n:1});}
+  const logs=$('logs');logs.textContent='';logGroups=[];
+  for(const c of collapsed)
+    appendLogLine(logs,c.item,c.item.html+(c.n>1?' <span class="dim">×'+c.n+'</span>':''));
+  if(!collapsed.length)logs.textContent='no rows in 12h';
   if(nodeId){liveES=new EventSource('/events/logs?node='+encodeURIComponent(nodeId));
     liveES.onmessage=e=>{const d=JSON.parse(e.data);
       if(window._frozen){window._held.push(d.line);
         $('freeze').textContent='Unfreeze ('+window._held.length+' held)';return;}
       appendLive(d.line);};}}
 function appendLive(line){
-  const f=fmt(line);if(!f)return;
-  const key=f.replace(/^\d{2}:\d{2}:\d{2} /,'');
+  const item=logItem(line);if(!item.html)return;
+  const key=(item.role||'')+'\0'+item.key;
   const last=window._lastLive;
   if(last&&last.key===key){last.n++;
-    last.el.innerHTML='<span class="cost">live</span> '+f+' <span class="dim">×'+last.n+'</span>';}
-  else{const el=document.createElement('span');
-    el.innerHTML='<span class="cost">live</span> '+f;
-    $('logs').appendChild(document.createTextNode('\n'));
-    $('logs').appendChild(el);
+    last.el.innerHTML='<span class="cost">live</span> '+item.html+' <span class="dim">×'+last.n+'</span>';}
+  else{
+    const el=appendLogLine($('logs'),item,'<span class="cost">live</span> '+item.html);
     window._lastLive={key,n:1,el};}
   $('logs').scrollTop=$('logs').scrollHeight;}
 window._frozen=false;window._held=[];
