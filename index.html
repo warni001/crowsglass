@@ -146,7 +146,9 @@ function render(s){
     setTimeout(()=>$('stage').classList.remove('flash'),4000);}
   if(s.admission)window._adm=s.admission;
   window._s=s;
-  $('stage').textContent=s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)');
+  const authExpired=s.status==='az login expired — run az login';
+  $('stage').classList.toggle('warn',authExpired);
+  $('stage').textContent=authExpired?s.status:(s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)'));
   const spans=[];for(const x of s.timeline||[]){
     if(spans.length&&spans[spans.length-1].stage===x.stage)continue;
     spans.push({stage:x.stage,t:new Date(x.t)});}

@@ -24,3 +24,25 @@ def test_az_timeout_is_named_not_raised(monkeypatch):
     app.az_errors.clear()
     assert app.az("monitor", "log-analytics", "query") == ""
     assert "timed out" in app.az_errors[0]
+
+
+def test_auth_expiry_is_named_and_cleared_by_successful_poll(monkeypatch):
+    import subprocess
+
+    monkeypatch.setitem(app.CFG, "nodes", [])
+    results = iter([
+        subprocess.CompletedProcess(["az"], 1, "", "ERROR: Resource group not found"),
+        subprocess.CompletedProcess(
+            ["az"], 1, "", "ERROR: AADSTS700082: The refresh token has expired due to inactivity."),
+        subprocess.CompletedProcess(["az"], 0, "[]", ""),
+    ])
+    monkeypatch.setattr(app.subprocess, "run", lambda *a, **k: next(results))
+
+    state = app.fetch_state()
+    assert state["status"] == "az error: ERROR: Resource group not found"
+
+    state = app.fetch_state()
+    assert state["status"] == "az login expired — run az login"
+
+    state = app.fetch_state()
+    assert state["status"] == "live"
