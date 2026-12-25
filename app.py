@@ -21,6 +21,8 @@ _seen_cost_lines = set()  # dedupe tail replays on reconnect
 az_errors = []  # az failures, surfaced in state; never silent
 AZ_AUTH_EXPIRED = "az login expired — run az login"
 AZ_AUTH_REQUIRED = "az login required — run az login"
+AZ_AUTH_EXPIRED_CODE = "az_auth_expired"
+AZ_AUTH_REQUIRED_CODE = "az_auth_required"
 AZ_AUTH_EXPIRED_RE = re.compile(
     r"\b(?:AADSTS(?:700082|700084|70043|50173)|ExpiredAuthenticationToken)\b"
     r"|\b(?:refresh|access) token\b.{0,120}\bexpired\b",
@@ -35,7 +37,7 @@ def skeleton():
             "roles": {r["id"]: r["model"] for r in CFG.get("roles", [])},
             "stage": None, "issue": None, "admission": None,
             "edges": CFG.get("edges", []), "logs": CFG.get("logs", {}),
-            "status": "waiting for first poll…"}
+            "status": "waiting for first poll…", "status_code": None}
 
 latest_state = skeleton()
 
@@ -121,9 +123,12 @@ def fetch_state():
         out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
         out["admission_cost"] = costs.get(last["admission"], 0.0)
     if az_errors:
-        out["status"] = (AZ_AUTH_EXPIRED if AZ_AUTH_EXPIRED in az_errors
-                          else AZ_AUTH_REQUIRED if AZ_AUTH_REQUIRED in az_errors
-                          else f"az error: {az_errors[0]}")
+        if AZ_AUTH_EXPIRED in az_errors:
+            out["status"], out["status_code"] = AZ_AUTH_EXPIRED, AZ_AUTH_EXPIRED_CODE
+        elif AZ_AUTH_REQUIRED in az_errors:
+            out["status"], out["status_code"] = AZ_AUTH_REQUIRED, AZ_AUTH_REQUIRED_CODE
+        else:
+            out["status"] = f"az error: {az_errors[0]}"
     return out
 
 def fetch_logs(kind, name, minutes):
@@ -234,7 +239,8 @@ async def poller():
             state = await asyncio.to_thread(fetch_state)
         except Exception as e:  # named in UI, never a silent empty page
             traceback.print_exc()
-            state = {**latest_state, "status": f"poll error: {type(e).__name__}: {e}"}
+            state = {**latest_state, "status": f"poll error: {type(e).__name__}: {e}",
+                     "status_code": None}
         # Live-stream banner/cost win over lagged Log Analytics.
         if live_banner.get("admission"):
             adm = live_banner["admission"]

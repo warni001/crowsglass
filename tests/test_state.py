@@ -42,12 +42,16 @@ def test_auth_expiry_is_named_and_cleared_by_successful_poll(monkeypatch):
 
     state = app.fetch_state()
     assert state["status"] == "az error: ERROR: Resource group not found"
+    assert state["status_code"] is None
 
     state = app.fetch_state()
     assert state["status"] == "az login expired — run az login"
+    assert state["status_code"] == "az_auth_expired"
 
     state = app.fetch_state()
     assert state["status"] == "az login required — run az login"
+    assert state["status_code"] == "az_auth_required"
 
     state = app.fetch_state()
     assert state["status"] == "live"
+    assert state["status_code"] is None

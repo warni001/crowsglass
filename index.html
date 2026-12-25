@@ -146,8 +146,8 @@ function render(s){
     setTimeout(()=>$('stage').classList.remove('flash'),4000);}
   if(s.admission)window._adm=s.admission;
   window._s=s;
-  const authWarning=s.status==='az login expired — run az login'||
-    s.status==='az login required — run az login';
+  const authWarning=s.status_code==='az_auth_expired'||
+    s.status_code==='az_auth_required';
   $('stage').classList.toggle('warn',authWarning);
   $('stage').textContent=authWarning?s.status:(s.stage?`stage: ${s.stage} · ${s.issue} · admission ${(s.admission||'').slice(0,8)} · $${(s.admission_cost||0).toFixed(6)}`:(s.status&&s.status!=='live'?s.status:'idle (no stage in 12h)'));
   const spans=[];for(const x of s.timeline||[]){
