@@ -19,6 +19,16 @@ live_costs = {}  # admission -> USD summed from live stream cost lines
 live_banner = {}  # stage/admission/issue from live stream; beats LA lag
 _seen_cost_lines = set()  # dedupe tail replays on reconnect
 az_errors = []  # az failures, surfaced in state; never silent
+AZ_AUTH_EXPIRED = "az login expired — run az login"
+AZ_AUTH_REQUIRED = "az login required — run az login"
+AZ_AUTH_EXPIRED_CODE = "az_auth_expired"
+AZ_AUTH_REQUIRED_CODE = "az_auth_required"
+AZ_AUTH_EXPIRED_RE = re.compile(
+    r"\b(?:AADSTS(?:700082|700084|70043|50173)|ExpiredAuthenticationToken)\b"
+    r"|\b(?:refresh|access) token\b.{0,120}\bexpired\b",
+    re.IGNORECASE)
+AZ_AUTH_REQUIRED_RE = re.compile(
+    r"\bPlease run ['\"]?az login['\"]? to setup account\b", re.IGNORECASE)
 
 def skeleton():
     """Config-defined topology, shown before the first poll lands."""
@@ -27,7 +37,7 @@ def skeleton():
             "roles": {r["id"]: r["model"] for r in CFG.get("roles", [])},
             "stage": None, "issue": None, "admission": None,
             "edges": CFG.get("edges", []), "logs": CFG.get("logs", {}),
-            "status": "waiting for first poll…"}
+            "status": "waiting for first poll…", "status_code": None}
 
 latest_state = skeleton()
 
@@ -44,8 +54,14 @@ def az(*args):
         az_errors.append(f"cannot run az ({AZ}): {e}")
         return ""
     if r.returncode != 0:
-        lines = (r.stderr or r.stdout).strip().splitlines()
-        az_errors.append(lines[-1] if lines else f"az exit {r.returncode}")
+        error = r.stderr or r.stdout
+        if AZ_AUTH_EXPIRED_RE.search(error):
+            az_errors.append(AZ_AUTH_EXPIRED)
+        elif AZ_AUTH_REQUIRED_RE.search(error):
+            az_errors.append(AZ_AUTH_REQUIRED)
+        else:
+            lines = error.strip().splitlines()
+            az_errors.append(lines[-1] if lines else f"az exit {r.returncode}")
         return ""
     return r.stdout
 
@@ -107,7 +123,12 @@ def fetch_state():
         out["timeline"] = [s for s in stages if s["admission"] == last["admission"]]
         out["admission_cost"] = costs.get(last["admission"], 0.0)
     if az_errors:
-        out["status"] = f"az error: {az_errors[0]}"
+        if AZ_AUTH_EXPIRED in az_errors:
+            out["status"], out["status_code"] = AZ_AUTH_EXPIRED, AZ_AUTH_EXPIRED_CODE
+        elif AZ_AUTH_REQUIRED in az_errors:
+            out["status"], out["status_code"] = AZ_AUTH_REQUIRED, AZ_AUTH_REQUIRED_CODE
+        else:
+            out["status"] = f"az error: {az_errors[0]}"
     return out
 
 def fetch_logs(kind, name, minutes):
@@ -218,7 +239,8 @@ async def poller():
             state = await asyncio.to_thread(fetch_state)
         except Exception as e:  # named in UI, never a silent empty page
             traceback.print_exc()
-            state = {**latest_state, "status": f"poll error: {type(e).__name__}: {e}"}
+            state = {**latest_state, "status": f"poll error: {type(e).__name__}: {e}",
+                     "status_code": None}
         # Live-stream banner/cost win over lagged Log Analytics.
         if live_banner.get("admission"):
             adm = live_banner["admission"]
