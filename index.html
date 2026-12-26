@@ -255,9 +255,11 @@ function timelineLayout(s,now,width){
   rows.sort((a,b)=>a.start-b.start||a.order-b.order);
   const currentAdmission=String(s.admission||(rows.length?rows[rows.length-1].admission:'')||'');
   const actual=[];let judgeSeen=false,settledAt=null,terminal=null;
+  const settledAtByAdmission=new Map();
   for(const row of rows){
     const admission=String(row.admission||currentAdmission);
     if(normalizedStage(row.stage)==='settle'){
+      settledAtByAdmission.set(admission,row.start);
       if(admission===currentAdmission)settledAt=row.start;continue;}
     if(['ship','audit'].includes(normalizedStage(row.stage))){
       if(admission===currentAdmission)terminal={stage:row.stage,start:row.start};continue;}
@@ -277,7 +279,8 @@ function timelineLayout(s,now,width){
   if(Number.isFinite(verdictAt))judgeSeen=true;
   if(normalizedStage(currentStage)==='settle'&&settledAt==null){
     const stageAt=Date.parse(s.stage_t||'');
-    settledAt=Number.isFinite(stageAt)?stageAt:now;}
+    settledAt=Number.isFinite(stageAt)?stageAt:now;
+    settledAtByAdmission.set(currentAdmission,settledAt);}
   if(['ship','audit'].includes(normalizedStage(currentStage))&&!terminal){
     const stageAt=Date.parse(s.stage_t||'');
     terminal={stage:currentStage,start:Number.isFinite(stageAt)?stageAt:now};}
@@ -298,11 +301,13 @@ function timelineLayout(s,now,width){
   const activeJudge=judgeStage(currentStage)||
     (!currentStage&&judgeSeen&&!actual.length);
   const blocks=actual.map((item,i)=>{
-    const isLast=i===actual.length-1;
-    const end=i+1<actual.length?actual[i+1].start:
-      (settledAt!=null?settledAt:terminal?terminal.start:now);
+    const isLast=i===actual.length-1,next=actual[i+1];
+    const admissionSettledAt=settledAtByAdmission.get(item.admission);
+    const end=next&&next.admission===item.admission?next.start:
+      admissionSettledAt!=null?admissionSettledAt:
+      next?next.start:settledAt!=null?settledAt:terminal?terminal.start:now;
     return {...item,duration:Math.max(0,end-item.start),
-      state:isLast&&settledAt==null&&!terminal?'current':'completed'};});
+      state:isLast&&admissionSettledAt==null&&!terminal?'current':'completed'};});
   const start=actual.length?actual[0].start:now;
   const elapsed=Math.max(0,(settledAt!=null?settledAt:now)-start);
   const totalCost=issueCost(s);

@@ -155,11 +155,13 @@ def test_issue_total_and_strip_include_requeued_admissions(monkeypatch):
         const blocks=[];
         function walk(node){
           if((node.attrs.class||'').includes('stage-block')&&node.attrs['data-admission'])
-            blocks.push(node.attrs['data-admission']);
+            blocks.push({stage:node.attrs['data-stage'],admission:node.attrs['data-admission'],
+              duration:Number(node.attrs['data-duration-ms']),rate:Number(node.attrs['data-rate'])});
           (node.children||[]).forEach(walk);
         }
         walk($('timeline'));
-        return {total:layout.totalCost,header:$('stage').textContent,admissions:blocks};
+        return {total:layout.totalCost,header:$('stage').textContent,
+          admissions:blocks.map(block=>block.admission),blocks};
       }
       console.log(JSON.stringify(states.map((state,i)=>view(state,times[i]))));
     """.replace("__STATES__", json.dumps([before, started, after]))
@@ -173,6 +175,11 @@ def test_issue_total_and_strip_include_requeued_admissions(monkeypatch):
     assert views[0]["admissions"] == [first_admission, first_admission]
     assert views[1]["admissions"] == [first_admission, first_admission, second_admission]
     assert views[2]["admissions"] == [first_admission, first_admission, second_admission]
+    # The first admission's last stage ends at its own settle time, not at
+    # the second admission's start after the five-minute requeue gap.
+    assert [view["blocks"][1]["duration"] for view in views] == [240_000] * 3
+    assert views[1]["blocks"][1]["rate"] == pytest.approx(0.098919885 / 240)
+    assert views[2]["blocks"][1]["rate"] == pytest.approx(0.098919885 / 240)
 
 
 def test_live_issue_cost_survives_new_admission(monkeypatch):
