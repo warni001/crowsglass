@@ -59,6 +59,159 @@ def test_fetch_state_attributes_cost_and_verdict_to_admission(monkeypatch):
     assert app.latest_state["judge_verdict_t"] == "2026-12-26T10:00:30Z"
 
 
+def test_issue_total_and_strip_include_requeued_admissions(monkeypatch):
+    import app
+
+    monkeypatch.setitem(app.CFG, "nodes", [])
+    issue = "octo-org/repo#183"
+    first_admission, second_admission = "a1111111", "b2222222"
+    unrelated_admission = "c3333333"
+    first_rows = [
+        {"TimeGenerated": "2026-12-26T09:59:00Z",
+         "Log_s": f"stage plan admission={unrelated_admission} "
+                   "issue=octo-org/repo#184 start"},
+        {"TimeGenerated": "2026-12-26T09:59:30Z",
+         "Log_s": f"role=planner admission={unrelated_admission} cost_usd=0.500000"},
+        {"TimeGenerated": "2026-12-26T10:00:00Z",
+         "Log_s": f"stage plan admission={first_admission} issue={issue} start"},
+        {"TimeGenerated": "2026-12-26T10:00:30Z",
+         "Log_s": f"role=planner admission={first_admission} cost_usd=0.080000000"},
+        {"TimeGenerated": "2026-12-26T10:01:00Z",
+         "Log_s": f"stage build admission={first_admission} issue={issue} start"},
+        {"TimeGenerated": "2026-12-26T10:04:30Z",
+         "Log_s": f"role=builder admission={first_admission} cost_usd=0.098919885"},
+        {"TimeGenerated": "2026-12-26T10:05:00Z",
+         "Log_s": f"stage settle admission={first_admission} issue={issue} "
+                   "status=stalled total_cost_usd=0.178919885"},
+    ]
+    started_rows = first_rows + [
+        {"TimeGenerated": "2026-12-26T10:10:00Z",
+         "Log_s": f"stage build admission={second_admission} issue={issue} start"},
+    ]
+    after_rows = started_rows + [
+        {"TimeGenerated": "2026-12-26T10:10:30Z",
+         "Log_s": f"role=builder admission={second_admission} cost_usd=0.024693"},
+    ]
+    snapshots = [first_rows, started_rows, after_rows]
+    responses = iter(json.dumps(list(reversed(rows))) for rows in snapshots)
+    monkeypatch.setattr(app, "az", lambda *args: next(responses))
+    before, started, after = [app.fetch_state() for _ in snapshots]
+
+    def ledger_total(rows):
+        total = 0.0
+        for row in rows:
+            match = re.search(COST, row["Log_s"])
+            if match and match.group(1) in {first_admission, second_admission}:
+                total += float(match.group(2))
+        return total
+
+    totals = [ledger_total(rows) for rows in snapshots]
+    assert totals == pytest.approx([0.178919885, 0.178919885, 0.203612885])
+    for state, expected in zip((before, started, after), totals):
+        assert state["issue_cost"] == pytest.approx(expected)
+        assert sum(state["admission_costs"].values()) == pytest.approx(expected)
+    assert before["admission"] == first_admission
+    assert started["admission"] == second_admission
+    assert started["admission_cost"] == 0
+    assert after["admission_cost"] == pytest.approx(0.024693)
+    assert {span["admission"] for span in before["timeline"]} == {first_admission}
+    assert {span["admission"] for span in started["timeline"]} == {
+        first_admission, second_admission}
+    assert {span["admission"] for span in after["timeline"]} == {
+        first_admission, second_admission}
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is needed to exercise the inline browser renderer")
+    html = (Path(__file__).parents[1] / "index.html").read_text()
+    script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    harness = """
+      globalThis.window=globalThis;globalThis.setInterval=()=>0;
+      class Element {
+        constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.text='';
+          this.classList={toggle(){},add(){},remove(){}};}
+        set textContent(value){this.text=String(value);this.children=[];}
+        get textContent(){return this.text+this.children.map(x=>x.textContent||'').join('');}
+        appendChild(child){this.children.push(child);return child;}
+        setAttribute(name,value){this.attrs[name]=String(value);}
+        getBoundingClientRect(){return {width:900,height:20,left:0,right:900,top:0};}
+      }
+      const elements={};
+      globalThis.document={
+        getElementById:id=>elements[id]||(elements[id]=new Element('div')),
+        createElement:tag=>new Element(tag),
+        createElementNS:(ns,tag)=>new Element(tag),
+        createTextNode:text=>{const node=new Element('#text');node.textContent=text;return node;}
+      };
+      globalThis.fetch=()=>Promise.resolve({json:()=>({})});
+      globalThis.EventSource=class {addEventListener(){} close(){}};
+    """
+    check = """
+      const states=__STATES__;
+      const times=['2026-12-26T10:06:00Z','2026-12-26T10:10:30Z',
+        '2026-12-26T10:12:00Z'].map(Date.parse);
+      function view(state,now){
+        const layout=renderTimeline(state,now);renderHeader(state,layout);
+        const blocks=[];
+        function walk(node){
+          if((node.attrs.class||'').includes('stage-block')&&node.attrs['data-admission'])
+            blocks.push({stage:node.attrs['data-stage'],admission:node.attrs['data-admission'],
+              duration:Number(node.attrs['data-duration-ms']),rate:Number(node.attrs['data-rate'])});
+          (node.children||[]).forEach(walk);
+        }
+        walk($('timeline'));
+        return {total:layout.totalCost,header:$('stage').textContent,
+          admissions:blocks.map(block=>block.admission),blocks};
+      }
+      console.log(JSON.stringify(states.map((state,i)=>view(state,times[i]))));
+    """.replace("__STATES__", json.dumps([before, started, after]))
+    rendered = subprocess.run([node, "-e", harness + script + check],
+                              capture_output=True, text=True)
+    assert rendered.returncode == 0, rendered.stderr
+    views = json.loads(rendered.stdout)
+    for view, expected in zip(views, totals):
+        assert view["total"] == pytest.approx(expected)
+        assert f"${expected:.6f} issue total" in view["header"]
+    assert views[0]["admissions"] == [first_admission, first_admission]
+    assert views[1]["admissions"] == [first_admission, first_admission, second_admission]
+    assert views[2]["admissions"] == [first_admission, first_admission, second_admission]
+    # The first admission's last stage ends at its own settle time, not at
+    # the second admission's start after the five-minute requeue gap.
+    assert [view["blocks"][1]["duration"] for view in views] == [240_000] * 3
+    assert views[1]["blocks"][1]["rate"] == pytest.approx(0.098919885 / 240)
+    assert views[2]["blocks"][1]["rate"] == pytest.approx(0.098919885 / 240)
+
+
+def test_live_issue_cost_survives_new_admission(monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "live_banner", {})
+    monkeypatch.setattr(app, "live_costs", {})
+    monkeypatch.setattr(app, "live_admission_issues", {})
+    monkeypatch.setattr(app, "_seen_cost_lines", set())
+    monkeypatch.setattr(app, "latest_state", app.skeleton())
+    issue = "octo-org/repo#183"
+    first_admission, second_admission = "a1111111", "b2222222"
+
+    app.note_live_line(
+        f"2026-12-26 10:00:00 INFO varsity.pipeline stage plan "
+        f"admission={first_admission} issue={issue}")
+    app.note_live_line(
+        f"2026-12-26 10:00:30 INFO varsity.gate role=planner "
+        f"admission={first_admission} cost_usd=0.178919885")
+    assert app.latest_state["issue_cost"] == pytest.approx(0.178919885)
+
+    app.note_live_line(
+        f"2026-12-26 10:10:00 INFO varsity.pipeline stage plan "
+        f"admission={second_admission} issue={issue}")
+    assert app.latest_state["issue_cost"] == pytest.approx(0.178919885)
+    app.note_live_line(
+        f"2026-12-26 10:10:30 INFO varsity.gate role=planner "
+        f"admission={second_admission} cost_usd=0.024693")
+    assert app.latest_state["issue_cost"] == pytest.approx(0.203612885)
+    assert app.latest_state["admission_cost"] == pytest.approx(0.024693)
+
+
 def test_live_strip_width_states_judge_cycles_cost_and_legend():
     node = shutil.which("node")
     if not node:
@@ -92,7 +245,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
     """
     state = {
         "admission": "abc12345", "stage": "review", "repo": "octo-org/repo",
-        "issue": "octo-org/repo#8", "admission_cost": 0.023,
+        "issue": "octo-org/repo#8", "issue_cost": 0.023,
         "judge_verdict": "Steer",
         "timeline": [
             {"stage": "plan", "t": "2026-12-26T10:00:00Z", "cost_usd": 0.002},
@@ -136,7 +289,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const secondFlash=secondNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
 
       const midBuild={{admission:'mid12345',stage:'build',
-        stage_t:'2026-12-26T10:00:10Z',admission_cost:0.012,
+        stage_t:'2026-12-26T10:00:10Z',issue_cost:0.012,
         judge_verdict:'AllGood',judge_verdict_t:'2026-12-26T10:01:00Z',
         timeline:[{{stage:'build',t:'2026-12-26T10:00:10Z',cost_usd:0.012}}]}};
       const midNow=Date.parse('2026-12-26T10:02:00Z');
@@ -150,7 +303,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const settledLater=timelineLayout(settled,midNow+600000,900);
 
       const shortState={{admission:'short123',stage:'build',
-        stage_t:'2026-12-26T10:00:00Z',admission_cost:0.002,
+        stage_t:'2026-12-26T10:00:00Z',issue_cost:0.002,
         timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.002}}]}};
       const shortNow=Date.parse('2026-12-26T10:00:10Z');
       const short=timelineLayout(shortState,shortNow,900);
@@ -163,7 +316,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const shortTitle=shortBlock.children.find(n=>n.tag==='title').textContent;
       const shortFits=shortTexts.every(n=>n.textContent.length*
         (n.attrs.class==='block-label'?7.2:6.6)<=short.actual[0].width-14);
-      const longState={{admission:'long1234',stage:'build',admission_cost:0.5,
+      const longState={{admission:'long1234',stage:'build',issue_cost:0.5,
         timeline:[{{stage:'workspace',t:'2026-12-26T09:00:00Z',cost_usd:0}},
           {{stage:'plan',t:'2026-12-26T09:30:00Z',cost_usd:0.001}},
           {{stage:'build',t:'2026-12-26T09:30:01Z',cost_usd:0.4}}]}};
@@ -171,7 +324,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       renderTimeline(longState,Date.parse('2026-12-26T11:00:00Z'));
       const longNodes=[];walk($('timeline'),longNodes);
       const shipState={{admission:'ship1234',stage:'ship',
-        stage_t:'2026-12-26T10:05:00Z',admission_cost:0.02,
+        stage_t:'2026-12-26T10:05:00Z',issue_cost:0.02,
         timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.01}},
           {{stage:'review',t:'2026-12-26T10:04:00Z',cost_usd:0.01}},
           {{stage:'ship',t:'2026-12-26T10:05:00Z'}}]}};
@@ -264,7 +417,7 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
     assert "$0.0020" in rendered["shortTitle"]
     assert rendered["linkText"] == "octo-org/repo#8"
     assert rendered["linkHref"] == "https://github.com/octo-org/repo/issues/8"
-    assert "$0.023000 total" in rendered["header"] and "elapsed 50s" in rendered["header"]
+    assert "$0.023000 issue total" in rendered["header"] and "elapsed 50s" in rendered["header"]
 
 
 def test_fetch_logs_preserves_role_and_original_log(monkeypatch):

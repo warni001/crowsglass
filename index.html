@@ -244,24 +244,32 @@ function costLabel(value,estimated){
   const amount=Number(value)||0;
   const precision=amount<.001?6:amount<.1?4:2;
   return (estimated?'~':'')+'$'+amount.toFixed(precision);}
+function issueCost(s){
+  const value=Number(s.issue_cost);
+  return Number.isFinite(value)?Math.max(0,value):0;}
 function timelineLayout(s,now,width){
   now=now==null?Date.now():now;
   const rows=(s.timeline||[]).filter(x=>x&&x.stage).map((x,i)=>({
     ...x,stage:String(x.stage),start:Date.parse(x.t),order:i}));
   rows.forEach(x=>{if(!Number.isFinite(x.start))x.start=now;});
   rows.sort((a,b)=>a.start-b.start||a.order-b.order);
+  const currentAdmission=String(s.admission||(rows.length?rows[rows.length-1].admission:'')||'');
   const actual=[];let judgeSeen=false,settledAt=null,terminal=null;
+  const settledAtByAdmission=new Map();
   for(const row of rows){
-    if(normalizedStage(row.stage)==='settle'){settledAt=row.start;continue;}
+    const admission=String(row.admission||currentAdmission);
+    if(normalizedStage(row.stage)==='settle'){
+      settledAtByAdmission.set(admission,row.start);
+      if(admission===currentAdmission)settledAt=row.start;continue;}
     if(['ship','audit'].includes(normalizedStage(row.stage))){
-      terminal={stage:row.stage,start:row.start};continue;}
+      if(admission===currentAdmission)terminal={stage:row.stage,start:row.start};continue;}
     if(judgeStage(row.stage)){
       judgeSeen=true;continue;}
     const last=actual[actual.length-1];
-    if(last&&last.stage===row.stage){
+    if(last&&last.stage===row.stage&&last.admission===admission){
       const extra=stageCost(row);if(extra!=null)last.explicitCost=(last.explicitCost||0)+extra;
       continue;}
-    actual.push({stage:row.stage,role:stageRole(row.stage),start:row.start,
+    actual.push({stage:row.stage,role:stageRole(row.stage),admission,start:row.start,
       explicitCost:stageCost(row)});}
   const currentStage=String(s.stage||'');
   const verdict=judgeVerdict(s);
@@ -271,7 +279,8 @@ function timelineLayout(s,now,width){
   if(Number.isFinite(verdictAt))judgeSeen=true;
   if(normalizedStage(currentStage)==='settle'&&settledAt==null){
     const stageAt=Date.parse(s.stage_t||'');
-    settledAt=Number.isFinite(stageAt)?stageAt:now;}
+    settledAt=Number.isFinite(stageAt)?stageAt:now;
+    settledAtByAdmission.set(currentAdmission,settledAt);}
   if(['ship','audit'].includes(normalizedStage(currentStage))&&!terminal){
     const stageAt=Date.parse(s.stage_t||'');
     terminal={stage:currentStage,start:Number.isFinite(stageAt)?stageAt:now};}
@@ -279,28 +288,29 @@ function timelineLayout(s,now,width){
      normalizedStage(currentStage)!=='settle'&&
      !['ship','audit'].includes(normalizedStage(currentStage))){
     const last=actual[actual.length-1];
-    if(!last||last.stage!==currentStage){
+    if(!last||last.stage!==currentStage||last.admission!==currentAdmission){
       const stageAt=Date.parse(s.stage_t||'');
       let clock=window._timelineClock;
-      if(!clock||clock.admission!==s.admission||clock.stage!==currentStage||
+      if(!clock||clock.admission!==currentAdmission||clock.stage!==currentStage||
          (Number.isFinite(stageAt)&&clock.start!==stageAt)){
-        clock={admission:s.admission||'',stage:currentStage,
+        clock={admission:currentAdmission,stage:currentStage,
           start:Number.isFinite(stageAt)?stageAt:now};
         window._timelineClock=clock;}
-      actual.push({stage:currentStage,role:stageRole(currentStage),start:clock.start,
-        explicitCost:stageCost(s)});}}
+      actual.push({stage:currentStage,role:stageRole(currentStage),
+        admission:currentAdmission,start:clock.start,explicitCost:stageCost(s)});}}
   const activeJudge=judgeStage(currentStage)||
     (!currentStage&&judgeSeen&&!actual.length);
   const blocks=actual.map((item,i)=>{
-    const isLast=i===actual.length-1;
-    const end=i+1<actual.length?actual[i+1].start:
-      (settledAt!=null?settledAt:terminal?terminal.start:now);
+    const isLast=i===actual.length-1,next=actual[i+1];
+    const admissionSettledAt=settledAtByAdmission.get(item.admission);
+    const end=next&&next.admission===item.admission?next.start:
+      admissionSettledAt!=null?admissionSettledAt:
+      next?next.start:settledAt!=null?settledAt:terminal?terminal.start:now;
     return {...item,duration:Math.max(0,end-item.start),
-      state:isLast&&settledAt==null&&!terminal?'current':'completed'};});
+      state:isLast&&admissionSettledAt==null&&!terminal?'current':'completed'};});
   const start=actual.length?actual[0].start:now;
   const elapsed=Math.max(0,(settledAt!=null?settledAt:now)-start);
-  const totalCost=Number.isFinite(Number(s.admission_cost))?
-    Math.max(0,Number(s.admission_cost)):0;
+  const totalCost=issueCost(s);
   const missing=blocks.filter(x=>x.explicitCost==null);
   const known=blocks.reduce((sum,x)=>sum+(x.explicitCost==null?0:x.explicitCost),0);
   let weight=missing.reduce((sum,x)=>sum+x.duration,0);
@@ -331,7 +341,7 @@ function timelineLayout(s,now,width){
   for(const block of blocks){
     const last=display[display.length-1];
     if(block.state==='completed'&&block.duration<2000){
-      if(last&&last.state==='marker'&&last.collapsed){
+      if(last&&last.state==='marker'&&last.collapsed&&last.admission===block.admission){
         last.stage+='+'+block.stage;last.duration+=block.duration;
         last.cost+=block.cost;last.detail+='; '+block.stage+' '+
           dur(block.duration)+', '+costLabel(block.cost,block.estimated);
@@ -417,12 +427,12 @@ function renderTimeline(s,now){
   const root=$('timeline');
   const bounds=root.getBoundingClientRect?root.getBoundingClientRect():{width:900};
   const layout=timelineLayout(s,now,bounds.width||900);
-  root.textContent='';root.setAttribute('aria-label','Live admission pipeline');
+  root.textContent='';root.setAttribute('aria-label','Issue history across admissions');
   const rows=layout.cycles.length,blockY=72+rows*12,blockH=58;
   const svg=svgElement('svg',{class:'admission-strip',width:Math.ceil(layout.canvasWidth),
     height:blockY+blockH+14,viewBox:`0 0 ${Math.ceil(layout.canvasWidth)} ${blockY+blockH+14}`,
-    role:'img','aria-label':'Admission stages sized by duration'});
-  svg.appendChild(svgElement('title',{},'Live admission pipeline; block widths represent elapsed stage duration.'));
+    role:'img','aria-label':'Issue stages across admissions sized by duration'});
+  svg.appendChild(svgElement('title',{},'Issue history across admissions; block widths represent elapsed stage duration.'));
   if(layout.cycles.length){
     const defs=svgElement('defs');
     const marker=svgElement('marker',{id:'cycle-arrow',markerWidth:7,markerHeight:7,
@@ -469,15 +479,17 @@ function renderTimeline(s,now){
     const full=block.state==='ghost'?block.stage+' not reached':
       block.detail?block.detail:
       `${block.stage}: ${dur(block.duration)}, ${costLabel(block.cost,block.estimated)}`;
+    const admissionLabel=block.admission?' · admission '+String(block.admission).slice(0,8):'';
     const group=svgElement('g',{class:'stage-block '+(block.role?'r-'+block.role+' ':'')+block.state,
       'data-stage':block.stage,'data-state':block.state,
+      'data-admission':block.admission||'',
       'data-duration-ms':Math.round(block.duration||0),'data-cost':block.cost||0,
-      'data-rate':block.rate||0,'aria-label':full+' ('+block.state+')'});
+      'data-rate':block.rate||0,'aria-label':full+admissionLabel+' ('+block.state+')'});
     const d=blockPath(block.x,blockY,block.width,blockH);
     group.appendChild(svgElement('path',{class:'block-fill',d,
       ...(block.state==='ghost'?{x:block.x,y:blockY,width:block.width,height:blockH}:
         {'fill-opacity':block.shade})}));
-    group.appendChild(svgElement('title',{},full));
+    group.appendChild(svgElement('title',{},full+admissionLabel));
     group.appendChild(svgElement('text',{class:'block-label'+(block.state==='current'?' contrast-dark':''),x:block.x+7,y:blockY+22},
       fitBlockText(block.stage,block.width,7.2)));
     group.appendChild(svgElement('text',{class:'block-meta'+(block.state==='current'?' contrast-dark':''),x:block.x+7,y:blockY+42},
@@ -499,8 +511,8 @@ function renderHeader(s,layout){
     const link=document.createElement('a');link.href=`https://github.com/${s.repo}/issues/${ref[3]}`;
     link.textContent=issue;banner.appendChild(link);
   }else if(issue)banner.appendChild(document.createTextNode(issue));
-  const total=Number(s.admission_cost)||0;
-  banner.appendChild(document.createTextNode(` · $${total.toFixed(6)} total · elapsed ${dur(layout.elapsed)}`+
+  const total=issueCost(s);
+  banner.appendChild(document.createTextNode(` · $${total.toFixed(6)} issue total · elapsed ${dur(layout.elapsed)}`+
     (s.admission?' · admission '+String(s.admission).slice(0,8):'')));}
 function render(s){
   if(s.admission&&window._adm&&s.admission!==window._adm){
