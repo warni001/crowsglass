@@ -3,9 +3,19 @@
 Purpose: present-tense visibility — what the agent *is doing* right
 now, not what it did. Every choice judged against live: newest data
 wins, stale data dropped first, lag named, never silently stale.
-Real-time costing comes from the live stream; Log Analytics is
-history/backfill and completed-job accounting only, never the
-source for a running job's banner.
+Source rule: live logs are the present-tense source while a job
+runs (banner, timeline, cost, judge verdicts, observed role
+models); Log Analytics is history/backfill under the live stream
+and the completed-job record once the job settles. An event seen
+in both renders once, at live timing. Real-time costing comes
+from the live stream; Log Analytics is never the source for a
+running job's banner.
+Log contract: stage lines carry stage=/role= fields, charge lines
+carry role=/admission=/model=. Role models are observed from
+charge lines, never declared in config and never read from the
+crew's environment; config defines which roles exist, and a role
+that has not run shows as not observed. The judge sidecar renders
+only when a judge event has been observed.
 
 Coding rules: `ponytail.md` in this directory. Read it in full before
 writing, fixing, or reviewing code; reference it, never paraphrase.

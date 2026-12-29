@@ -124,3 +124,17 @@ def test_auth_expiry_is_named_and_cleared_by_successful_poll(monkeypatch):
     state = app.fetch_state()
     assert state["status"] == "live"
     assert state["status_code"] is None
+
+
+def test_skeleton_roles_not_observed_and_az_json_error_named(monkeypatch):
+    import subprocess
+
+    assert set(app.skeleton()["roles"].values()) == {"not observed"}
+    error = ('{\n  "error": {\n    "message": "The resource group '
+             'rg-varsity was not found."\n  }\n}')
+    monkeypatch.setattr(
+        app.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(["az"], 1, "", error))
+    app.az_errors.clear()
+    assert app.az("containerapp", "show") == ""
+    assert app.az_errors == ["The resource group rg-varsity was not found."]

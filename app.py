@@ -17,6 +17,8 @@ live_buffers = {}  # node id -> list[str], newest last, cap 500
 live_tasks = {}
 live_costs = {}  # admission -> USD summed from live stream cost lines
 live_banner = {}  # stage/admission/issue from live stream; beats LA lag
+live_timeline = []  # stage events from live stream; LA backfills under these
+live_role_models = {}  # admission -> {role: model} observed live
 live_admission_issues = {}  # admission -> issue, to scope live totals across requeues
 _seen_cost_lines = set()  # dedupe tail replays on reconnect
 az_errors = []  # az failures, surfaced in state; never silent
@@ -49,12 +51,89 @@ def _issue_repo(issue):
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
+# Declared log contract: stage lines carry stage=/role= fields and
+# charge lines carry role=/admission=/model=. Role models are
+# observed from those lines, never declared in config and never read
+# from the crew's environment. The legacy prose shape is parsed only
+# so completed jobs already in Log Analytics still render.
+_STAGE_FIELDS_RE = re.compile(
+    r"\bstage=(\w+) role=(\w+) admission=([0-9a-f]+)(?: issue=(\S+))?")
+_LEGACY_STAGE_ROLES = {"plan": "planner", "build": "builder",
+                       "review": "reviewer", "audit": "auditor"}
+_ROLE_MODEL_RE = re.compile(r"\brole=(\w+) admission=([0-9a-f]+) model=(\S+)")
+_COST_RE = re.compile(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)")
+
+
+def parse_stage_line(line):
+    """Stage event dict from a log line, or None. Fields, not prose."""
+    match = _STAGE_FIELDS_RE.search(line)
+    if match:
+        stage, role, admission, issue = match.groups()
+    else:
+        pattern = CFG.get("logs", {}).get("stage_pattern", r"stage (\w+)")
+        match = re.search(pattern, line)
+        if not match or len(match.groups()) < 3:
+            # Legacy settle lines carry no issue=; the caller scopes
+            # them to the admission's known issue.
+            match = re.search(r"\bstage (settle) admission=([0-9a-f]+)", line)
+            if not match:
+                return None
+            stage, admission = match.groups()
+            role, issue = "none", None
+        else:
+            stage, admission, issue = match.groups()[:3]
+            role = _LEGACY_STAGE_ROLES.get(stage, "none")
+    phase = re.search(r"\b(start|finish|ready|checks passed)\b", line)
+    cycle = re.search(r"\bcycle=(\d+)", line)
+    return {"stage": stage, "role": None if role == "none" else role,
+            "admission": admission, "issue": issue,
+            "phase": phase.group(1) if phase else None,
+            "cycle": int(cycle.group(1)) if cycle else None}
+
+
+def parse_role_model(line):
+    """(role, admission, model) observed on a charge line, or None."""
+    match = _ROLE_MODEL_RE.search(line)
+    return match.groups() if match else None
+
+
+def _event_key(event):
+    return (event.get("admission"), event.get("stage"),
+            event.get("phase"), event.get("cycle"))
+
+
+def merge_timeline(base, live):
+    """Live stage events win; Log Analytics backfills under them.
+
+    Source rule: live logs are the present-tense source while a job
+    runs, Log Analytics is history/backfill and the completed-job
+    record. An event seen in both renders once, at live timing.
+    """
+    merged = {}
+    for event in base:
+        merged[_event_key(event)] = event
+    for event in live:
+        key = _event_key(event)
+        prior = merged.get(key, {})
+        merged[key] = {**prior, **event,
+                       "cost_usd": prior.get("cost_usd", event.get("cost_usd", 0.0))}
+    return sorted(merged.values(), key=lambda e: e.get("t") or "")
+
+
+def observed_roles(observed):
+    """Config defines which roles exist; models are observed."""
+    roles = {r["id"]: observed.get(r["id"], "not observed")
+             for r in CFG.get("roles", [])}
+    return roles or dict(observed)
+
+
 def skeleton():
     """Config-defined topology, shown before the first poll lands."""
     return {"nodes": {n["id"]: {"kind": n["kind"], "ref": n["ref"], "replicas": None}
                       for n in CFG.get("nodes", [])},
-            "roles": {r["id"]: r["model"] for r in CFG.get("roles", [])},
-            "stage": None, "issue": None, "repo": None, "admission": None,
+            "roles": observed_roles({}),
+            "stage": None, "stage_role": None,
+            "issue": None, "repo": None, "admission": None,
             "judge_verdict": None, "judge_verdict_t": None, "stage_t": None,
             "timeline": [], "admission_cost": 0.0, "admission_costs": {},
             "issue_cost": 0.0,
@@ -82,8 +161,13 @@ def az(*args):
         elif AZ_AUTH_REQUIRED_RE.search(error):
             az_errors.append(AZ_AUTH_REQUIRED)
         else:
-            lines = error.strip().splitlines()
-            az_errors.append(lines[-1] if lines else f"az exit {r.returncode}")
+            # Name the failure, never a JSON fragment of it: prefer a
+            # message field, else the first line with actual words.
+            message = re.search(r'"(?:message|Message)"\s*:\s*"([^"]+)"', error)
+            lines = [line.strip() for line in error.strip().splitlines()
+                     if re.search(r"[A-Za-z]{3,}", line)]
+            az_errors.append(message.group(1) if message else
+                             lines[0] if lines else f"az exit {r.returncode}")
         return ""
     return r.stdout
 
@@ -116,7 +200,8 @@ def fetch_state():
             az, "monitor", "log-analytics", "query", "--workspace", p["log_workspace"],
             "--analytics-query",
             "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(12h) "
-            f"| where Log_s contains '{lp.get('stage_contains','stage')}' "
+            f"| where Log_s contains '{lp.get('stage_contains','stage=')}' "
+            "or Log_s contains 'varsity.pipeline stage' "
             "or Log_s contains 'cost_usd=' or Log_s contains 'trajectory judge verdict' "
             "| project TimeGenerated, Log_s | order by TimeGenerated desc | take 500",
             "-o", "json")
@@ -132,35 +217,46 @@ def fetch_state():
     for r in rows:
         log = r.get("Log_s", "")
         t = r.get("TimeGenerated", "")
-        m = re.search(lp.get("stage_pattern", r"stage (\w+)"), log)
-        if m and len(m.groups()) >= 3:
-            events.append((t, 0, "stage", {
-                "t": t, "lt": log[:23], "stage": m.group(1),
-                "admission": m.group(2), "issue": m.group(3), "cost_usd": 0.0}))
-        cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", log)
+        stage = parse_stage_line(log)
+        if stage:
+            events.append((t, 0, "stage",
+                           {**stage, "t": t, "lt": log[:23], "cost_usd": 0.0}))
+        cm = _COST_RE.search(log)
         if cm:
-            events.append((t, 1, "cost", (cm.group(1), float(cm.group(2)))))
+            events.append((t, 1, "cost", (cm.group(1), float(cm.group(2)),
+                                          parse_role_model(log))))
         jm = re.search(r"trajectory judge verdict (Steer|AllGood)", log)
         am = re.search(r"admission=([0-9a-f]+)", log)
         if jm and am:
             events.append((t, 2, "judge", (am.group(1), jm.group(1))))
     events.sort(key=lambda e: (e[0], e[1]))
     stages, costs, verdicts, active = [], {}, {}, {}
+    role_models = {}  # admission -> {role: model}, latest observed wins
+    admission_issues = {}
     for event_t, _, kind, value in events:
         if kind == "stage":
+            if value["issue"]:
+                admission_issues[value["admission"]] = value["issue"]
             stages.append(value)
             active[value["admission"]] = value
         elif kind == "cost":
-            admission, amount = value
+            admission, amount, role_model = value
             costs[admission] = costs.get(admission, 0.0) + amount
             if admission in active:
                 active[admission]["cost_usd"] += amount
+            if role_model:
+                role, _, model = role_model
+                role_models.setdefault(admission, {})[role] = model
         else:
             admission, verdict = value
             verdicts[admission] = (verdict, event_t)
+    for stage in stages:  # legacy settle lines carry no issue=
+        stage["issue"] = stage["issue"] or admission_issues.get(stage["admission"])
+    stages = [s for s in stages if s["issue"]]
     if stages:
         last = stages[-1]
         out["stage"], out["admission"], out["issue"] = last["stage"], last["admission"], last["issue"]
+        out["stage_role"] = last["role"]
         out["repo"] = _issue_repo(last["issue"])
         out["stage_t"] = last["t"]
         out["timeline"] = [s for s in stages if s["issue"] == last["issue"]]
@@ -169,6 +265,10 @@ def fetch_state():
                                   for admission in admissions}
         out["admission_cost"] = costs.get(last["admission"], 0.0)
         out["issue_cost"] = sum(out["admission_costs"].values())
+        observed = {}
+        for span in out["timeline"]:
+            observed.update(role_models.get(span["admission"], {}))
+        out["roles"] = observed_roles(observed)
         out["judge_verdict"], out["judge_verdict_t"] = verdicts.get(
             last["admission"], (None, None))
     if az_errors:
@@ -270,24 +370,54 @@ async def stream_node(node):
             pass
         await asyncio.sleep(poll)
 
+def _apply_live_observed(state):
+    """Live timeline/role models win over lagged Log Analytics."""
+    issue = state.get("issue")
+    if issue:
+        live = [e for e in live_timeline if e.get("issue") == issue]
+        if live:
+            state["timeline"] = merge_timeline(state.get("timeline", []), live)
+    live_models = live_role_models.get(state.get("admission"), {})
+    if live_models:
+        observed = {role: model for role, model in state.get("roles", {}).items()
+                    if model != "not observed"}
+        observed.update(live_models)
+        state["roles"] = observed_roles(observed)
+    if live_banner.get("stage_role") is not None:
+        state["stage_role"] = live_banner["stage_role"]
+
+
 def note_live_line(line):
     """Stage + cost from a live log line, pushed immediately so the
     banner moves in present tense, not Log Analytics lag. Settle
     total_cost_usd excluded (would double-count)."""
     changed = False
-    lp = CFG.get("logs", {})
-    m = re.search(lp.get("stage_pattern", r"stage (\w+)"), line)
-    if m and len(m.groups()) >= 3:
-        admission, issue = m.group(2), m.group(3)
-        live_admission_issues[admission] = issue
+    stage = parse_stage_line(line)
+    if stage:
+        admission = stage["admission"]
+        issue = stage["issue"] or live_admission_issues.get(admission)
+        if issue:
+            live_admission_issues[admission] = issue
+            event = {**stage, "issue": issue, "t": _live_log_time(line),
+                     "lt": line[:23], "cost_usd": 0.0}
+            if _event_key(event) not in {_event_key(e) for e in live_timeline}:
+                live_timeline.append(event)
+                del live_timeline[:-500]
         if live_banner.get("admission") != admission:
             live_banner.pop("judge_verdict", None)
             live_banner.pop("judge_verdict_t", None)
-        live_banner.update(stage=m.group(1), admission=admission,
-                           issue=issue, repo=_issue_repo(issue),
+        live_banner.update(stage=stage["stage"], stage_role=stage["role"],
+                           admission=admission, issue=issue,
+                           repo=_issue_repo(issue) if issue else None,
                            stage_t=_live_log_time(line), lt=line[:23])
         changed = True
-    cm = re.search(r"admission=([0-9a-f]+).*?[^_]cost_usd=([0-9.]+)", line)
+    role_model = parse_role_model(line)
+    if role_model:
+        role, adm, model = role_model
+        if live_role_models.setdefault(adm, {}).get(role) != model:
+            live_role_models[adm][role] = model
+            changed = True
+    cm = _COST_RE.search(line)
     if cm and line not in _seen_cost_lines:
         _seen_cost_lines.add(line)
         if len(_seen_cost_lines) > 5000:
@@ -307,6 +437,7 @@ def note_live_line(line):
             live_banner.pop("judge_verdict", None)
             live_banner.pop("judge_verdict_t", None)
             live_banner.pop("stage_t", None)
+            live_banner.pop("stage_role", None)
             live_banner.update(admission=adm, lt=line[:23])
             if issue:
                 live_banner.update(issue=issue, repo=_issue_repo(issue))
@@ -331,6 +462,7 @@ def note_live_line(line):
             stage_t=live_banner.get("stage_t"),
             judge_verdict=live_banner.get("judge_verdict"),
             judge_verdict_t=live_banner.get("judge_verdict_t"))
+        _apply_live_observed(latest_state)
         _apply_live_issue_costs(latest_state)
         bus.publish("state", dict(latest_state))
 
@@ -363,6 +495,7 @@ async def poller():
                          repo=live_banner.get("repo", state.get("repo")),
                          stage_t=live_banner.get("stage_t") or state.get("stage_t"),
                          judge_verdict=verdict, judge_verdict_t=verdict_t)
+            _apply_live_observed(state)
             _apply_live_issue_costs(state)
         latest_state.update(state)
         bus.publish("state", state)

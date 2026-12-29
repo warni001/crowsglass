@@ -1,4 +1,6 @@
-# Varsity crew deployment definition. Engine renders what config describes.
+# Crew deployment definition. Engine renders what config describes.
+# Roles declare which roles exist only: the model shown for each role
+# is observed from charge lines in the logs, never declared here.
 [platform]
 adapter = "azure-container-apps"
 resource_group = "your-resource-group"
@@ -24,19 +26,14 @@ ref = "your-reconcile-job"
 
 [[roles]]
 id = "planner"
-model = "Luna max"
 [[roles]]
 id = "builder"
-model = "Luna max"
 [[roles]]
 id = "reviewer"
-model = "Luna max"
 [[roles]]
 id = "auditor"
-model = "Luna max"
 [[roles]]
 id = "judge"
-model = "Astra medium"
 
 [[edges]]
 from = "receiver"
@@ -48,5 +45,7 @@ to = "sandbox"
 [logs]
 cost_pattern = "cost_usd=[0-9.]+"
 error_pattern = "ERROR|stall|SIGTERM"
+# Legacy prose shape, parsed only for completed jobs already in
+# Log Analytics. Current stage lines carry stage=/role= fields.
 stage_pattern = "stage (\\w+).*admission=([0-9a-f]+).*issue=(\\S+)"
-stage_contains = "varsity.pipeline stage"
+stage_contains = "stage="

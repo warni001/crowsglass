@@ -38,3 +38,12 @@ then run `.venv/bin/pytest`.
 Log Analytics lags minutes behind realtime; replica counts and
 topology come from the control plane and are current. Lag is named
 in the UI, never silently stale.
+
+Source rule: while a job runs, the live log stream is the
+present-tense source for the banner, timeline, cost, judge
+verdicts, and role models. Log Analytics backfills history under
+the live stream and becomes the record once the job completes.
+Stage lines carry `stage=`/`role=` fields and charge lines carry
+`role=`/`admission=`/`model=`; the model shown for each role is
+observed from those charge lines, not declared in config. A role
+that has not run yet shows as not observed.
