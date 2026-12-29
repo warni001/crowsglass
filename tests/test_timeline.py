@@ -244,15 +244,15 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       globalThis.EventSource=class {close(){}};
     """
     state = {
-        "admission": "abc12345", "stage": "review", "repo": "octo-org/repo",
+        "admission": "abc12345", "stage": "review", "stage_role": "reviewer", "repo": "octo-org/repo",
         "issue": "octo-org/repo#8", "issue_cost": 0.023,
         "judge_verdict": "Steer",
         "timeline": [
-            {"stage": "plan", "t": "2026-12-26T10:00:00Z", "cost_usd": 0.002},
-            {"stage": "build", "t": "2026-12-26T10:00:10Z", "cost_usd": 0.012},
-            {"stage": "review", "t": "2026-12-26T10:00:30Z", "cost_usd": 0.002},
-            {"stage": "build", "t": "2026-12-26T10:00:35Z", "cost_usd": 0.006},
-            {"stage": "review", "t": "2026-12-26T10:00:45Z", "cost_usd": 0.001},
+            {"stage": "plan", "t": "2026-12-26T10:00:00Z", "cost_usd": 0.002, "role": "planner"},
+            {"stage": "build", "t": "2026-12-26T10:00:10Z", "cost_usd": 0.012, "role": "builder"},
+            {"stage": "review", "t": "2026-12-26T10:00:30Z", "cost_usd": 0.002, "role": "reviewer"},
+            {"stage": "build", "t": "2026-12-26T10:00:35Z", "cost_usd": 0.006, "role": "builder"},
+            {"stage": "review", "t": "2026-12-26T10:00:45Z", "cost_usd": 0.001, "role": "reviewer"},
         ],
     }
     check = f"""
@@ -288,10 +288,10 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const secondNodes=[];walk($('timeline'),secondNodes);
       const secondFlash=secondNodes.find(n=>(n.attrs&&n.attrs.class||'').includes('judge-sidecar'));
 
-      const midBuild={{admission:'mid12345',stage:'build',
+      const midBuild={{admission:'mid12345',stage:'build',stage_role:'builder',
         stage_t:'2026-12-26T10:00:10Z',issue_cost:0.012,
         judge_verdict:'AllGood',judge_verdict_t:'2026-12-26T10:01:00Z',
-        timeline:[{{stage:'build',t:'2026-12-26T10:00:10Z',cost_usd:0.012}}]}};
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:10Z',cost_usd:0.012,role:'builder'}}]}};
       const midNow=Date.parse('2026-12-26T10:02:00Z');
       const mid=timelineLayout(midBuild,midNow,900);
       const midLater=timelineLayout(midBuild,midNow+60000,900);
@@ -302,9 +302,9 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const settledLayout=timelineLayout(settled,midNow+300000,900);
       const settledLater=timelineLayout(settled,midNow+600000,900);
 
-      const shortState={{admission:'short123',stage:'build',
+      const shortState={{admission:'short123',stage:'build',stage_role:'builder',
         stage_t:'2026-12-26T10:00:00Z',issue_cost:0.002,
-        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.002}}]}};
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.002,role:'builder'}}]}};
       const shortNow=Date.parse('2026-12-26T10:00:10Z');
       const short=timelineLayout(shortState,shortNow,900);
       renderTimeline(shortState,shortNow);
@@ -316,17 +316,17 @@ def test_live_strip_width_states_judge_cycles_cost_and_legend():
       const shortTitle=shortBlock.children.find(n=>n.tag==='title').textContent;
       const shortFits=shortTexts.every(n=>n.textContent.length*
         (n.attrs.class==='block-label'?7.2:6.6)<=short.actual[0].width-14);
-      const longState={{admission:'long1234',stage:'build',issue_cost:0.5,
+      const longState={{admission:'long1234',stage:'build',stage_role:'builder',issue_cost:0.5,
         timeline:[{{stage:'workspace',t:'2026-12-26T09:00:00Z',cost_usd:0}},
-          {{stage:'plan',t:'2026-12-26T09:30:00Z',cost_usd:0.001}},
-          {{stage:'build',t:'2026-12-26T09:30:01Z',cost_usd:0.4}}]}};
+          {{stage:'plan',t:'2026-12-26T09:30:00Z',cost_usd:0.001,role:'planner'}},
+          {{stage:'build',t:'2026-12-26T09:30:01Z',cost_usd:0.4,role:'builder'}}]}};
       const long=timelineLayout(longState,Date.parse('2026-12-26T11:00:00Z'),900);
       renderTimeline(longState,Date.parse('2026-12-26T11:00:00Z'));
       const longNodes=[];walk($('timeline'),longNodes);
-      const shipState={{admission:'ship1234',stage:'ship',
+      const shipState={{admission:'ship1234',stage:'ship',stage_role:null,
         stage_t:'2026-12-26T10:05:00Z',issue_cost:0.02,
-        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.01}},
-          {{stage:'review',t:'2026-12-26T10:04:00Z',cost_usd:0.01}},
+        timeline:[{{stage:'build',t:'2026-12-26T10:00:00Z',cost_usd:0.01,role:'builder'}},
+          {{stage:'review',t:'2026-12-26T10:04:00Z',cost_usd:0.01,role:'reviewer'}},
           {{stage:'ship',t:'2026-12-26T10:05:00Z'}}]}};
       const ship=timelineLayout(shipState,Date.parse('2026-12-26T10:30:00Z'),900);
       const shipLater=timelineLayout(shipState,Date.parse('2026-12-26T11:30:00Z'),900);
@@ -507,3 +507,140 @@ def test_role_view_stripping_and_container_role_blocks():
     assert "&lt;script&gt;" in rendered["unsafeHtml"]
     assert rendered["unsafeRoleClass"] == ""
     assert "label.textContent=group.role" in script
+
+
+def test_stage_fields_parse_and_legacy_shape_still_renders():
+    import app
+
+    new = app.parse_stage_line(
+        "INFO varsity.pipeline stage=plan role=planner admission=5f8e913c "
+        "issue=octo-org/repo#8 start cycle=1")
+    assert new == {"stage": "plan", "role": "planner", "admission": "5f8e913c",
+                   "issue": "octo-org/repo#8", "phase": "start", "cycle": 1}
+    legacy = app.parse_stage_line(
+        "INFO varsity.pipeline stage build admission=5f8e913c "
+        "issue=octo-org/repo#8 start cycle=2")
+    assert legacy["stage"] == "build" and legacy["role"] == "builder"
+    assert legacy["cycle"] == 2
+    settle = app.parse_stage_line(
+        "stage=settle role=none admission=5f8e913c issue=octo-org/repo#8 "
+        "status=stalled total_cost_usd=0.1 final_stage=audit")
+    assert settle["stage"] == "settle" and settle["role"] is None
+    assert app.parse_role_model(
+        "role=builder admission=5f8e913c model=deepseek-v4.1-flash-1017 "
+        "cost_usd=0.01") == ("builder", "5f8e913c", "deepseek-v4.1-flash-1017")
+
+
+def test_live_timeline_and_observed_models_merge_over_la(monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "live_banner", {})
+    monkeypatch.setattr(app, "live_timeline", [])
+    monkeypatch.setattr(app, "live_role_models", {})
+    monkeypatch.setattr(app, "live_costs", {})
+    monkeypatch.setattr(app, "live_admission_issues", {})
+    monkeypatch.setattr(app, "_seen_cost_lines", set())
+    monkeypatch.setattr(app, "latest_state", app.skeleton())
+    admission, issue = "5f8e913c", "octo-org/repo#8"
+    # Log Analytics has only the plan event so far, at lagged timing.
+    app.latest_state.update(
+        issue=issue, admission=admission,
+        timeline=[{"stage": "plan", "role": "planner", "admission": admission,
+                   "issue": issue, "phase": "start", "cycle": 1,
+                   "t": "2026-12-29T05:00:05Z", "cost_usd": 0.0}])
+    app.note_live_line(
+        f"2026-12-29 05:00:00 INFO varsity.pipeline stage=plan role=planner "
+        f"admission={admission} issue={issue} start cycle=1")
+    app.note_live_line(
+        f"2026-12-29 05:01:00 INFO varsity.gate model request finish "
+        f"role=planner admission={admission} model=deepseek-v4.1-flash-1017 "
+        "cost_usd=0.003")
+    app.note_live_line(
+        f"2026-12-29 05:02:00 INFO varsity.pipeline stage=build role=builder "
+        f"admission={admission} issue={issue} start cycle=1")
+
+    timeline = app.latest_state["timeline"]
+    # Plan renders once at live timing; build is present before LA sees it.
+    assert [(e["stage"], e["t"]) for e in timeline] == [
+        ("plan", "2026-12-29T05:00:00Z"), ("build", "2026-12-29T05:02:00Z")]
+    assert app.latest_state["stage"] == "build"
+    assert app.latest_state["stage_role"] == "builder"
+    assert app.latest_state["roles"]["planner"] == "deepseek-v4.1-flash-1017"
+    assert app.latest_state["roles"]["judge"] == "not observed"
+
+
+def test_fetch_state_observed_roles_and_legacy_settle_closes(monkeypatch):
+    import app
+
+    monkeypatch.setitem(app.CFG, "nodes", [])
+    admission, issue = "5f8e913c", "octo-org/repo#8"
+    rows = [
+        {"TimeGenerated": "2026-12-29T05:03:00Z",
+         "Log_s": f"stage settle admission={admission} status=stalled "
+                  "total_cost_usd=0.003"},
+        {"TimeGenerated": "2026-12-29T05:01:00Z",
+         "Log_s": f"role=planner admission={admission} "
+                  "model=deepseek-v4.1-flash-1017 cost_usd=0.003"},
+        {"TimeGenerated": "2026-12-29T05:00:00Z",
+         "Log_s": f"stage plan admission={admission} issue={issue} start cycle=1"},
+    ]
+    monkeypatch.setattr(app, "az", lambda *args: json.dumps(rows))
+    state = app.fetch_state()
+    assert [e["stage"] for e in state["timeline"]] == ["plan", "settle"]
+    assert state["roles"]["planner"] == "deepseek-v4.1-flash-1017"
+    assert state["roles"]["builder"] == "not observed"
+    assert state["judge_verdict"] is None
+
+
+def test_judge_sidecar_hidden_until_observed():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is needed to exercise the inline browser renderer")
+    html = (Path(__file__).parents[1] / "index.html").read_text()
+    script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    harness = """
+      globalThis.window=globalThis;
+      class Element {
+        constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.text='';
+          this.classList={toggle(){},add(){},remove(){}};}
+        set textContent(value){this.text=String(value);this.children=[];}
+        get textContent(){return this.text+this.children.map(x=>x.textContent||'').join('');}
+        appendChild(child){this.children.push(child);return child;}
+        setAttribute(name,value){this.attrs[name]=String(value);}
+        getBoundingClientRect(){return {width:900,height:20,left:0,right:900,top:0};}
+      }
+      const elements={};
+      globalThis.document={
+        getElementById:id=>elements[id]||(elements[id]=new Element('div')),
+        createElement:tag=>new Element(tag),
+        createElementNS:(ns,tag)=>new Element(tag),
+        createTextNode:text=>{const n=new Element('#text');n.textContent=text;return n;}
+      };
+      globalThis.fetch=()=>Promise.resolve({json:()=>({})});
+      globalThis.EventSource=class {close(){}};
+    """
+    check = """
+      const base={admission:'abc12345',stage:'build',stage_role:'builder',
+        issue_cost:0.01,timeline:[
+          {stage:'plan',role:'planner',t:'2026-12-29T05:00:00Z',cost_usd:0.003},
+          {stage:'build',role:'builder',t:'2026-12-29T05:02:00Z',cost_usd:0.007}]};
+      const now=Date.parse('2026-12-29T05:03:00Z');
+      const off=timelineLayout(base,now,900);
+      const on=timelineLayout({...base,judge_verdict:'AllGood',
+        judge_verdict_t:'2026-12-29T05:02:30Z'},now,900);
+      const audit=timelineLayout({...base,stage:'audit',stage_role:'auditor',
+        timeline:[...base.timeline,
+          {stage:'audit',role:'auditor',t:'2026-12-29T05:02:40Z',cost_usd:0}]},now,900);
+      console.log(JSON.stringify({off:off.judge.visible,on:on.judge.visible,
+        stages:off.actual.map(b=>b.stage),roles:off.actual.map(b=>b.role),
+        auditStages:audit.actual.map(b=>b.stage),
+        auditStates:audit.actual.map(b=>b.state)}));
+    """
+    result = subprocess.run([node, "-e", harness + script + check],
+                            capture_output=True, text=True, check=True)
+    rendered = json.loads(result.stdout)
+    assert rendered["off"] is False and rendered["on"] is True
+    assert rendered["stages"] == ["plan", "build"]
+    assert rendered["roles"] == ["planner", "builder"]
+    assert rendered["auditStages"] == ["plan", "build", "audit"]
+    assert rendered["auditStates"][-1] == "current"
