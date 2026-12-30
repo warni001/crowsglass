@@ -458,9 +458,15 @@ def test_role_view_stripping_and_container_role_blocks():
       logView='role';
       const roleView=[
         logItem('role=planner thinking: make a plan','planner'),
-        logItem('role=planner narration: checking the issue')
+        logItem('role=planner narration: checking the issue'),
+        logItem('thinking role=reviewer check the diff')
       ].map(line=>({role:line.role,text:line.text,html:line.html}));
       logView='app';logGroup=null;
+      const rawThinking=[
+        logItem('role=builder thinking: wire it up'),
+        logItem('thinking role=reviewer WARN model=x-1 cost_usd=0.01 #8 <b>bold</b>'),
+        logItem('role=planner narration: checking the issue')
+      ].map(line=>line.html);
       const root=new Element('div');
       [
         logItem('role=planner thinking: first'),
@@ -478,7 +484,7 @@ def test_role_view_stripping_and_container_role_blocks():
         logItem('2026-12-26 10:02:00,123 INFO varsity.agent role=reviewer complete')
       ];
       const unsafe=logItem('role=<img src=x onerror=alert(1)> <script>alert(1)</script>');
-      console.log(JSON.stringify({roleView,blocks,
+      console.log(JSON.stringify({roleView,rawThinking,blocks,
         repeatKeys:[repeats[0].key===repeats[1].key,repeats[0].key!==repeats[2].key],
         groupFields:Object.keys(logGroup||{}).sort(),unsafeHtml:unsafe.html,
         unsafeRoleClass:roleClass(unsafe.role)}));
@@ -488,11 +494,29 @@ def test_role_view_stripping_and_container_role_blocks():
     rendered = json.loads(result.stdout)
 
     assert [line["text"] for line in rendered["roleView"]] == [
-        "make a plan", "checking the issue",
+        "make a plan", "checking the issue", "check the diff",
     ]
-    assert all(line["role"] == "planner" for line in rendered["roleView"])
+    assert [line["role"] for line in rendered["roleView"]] == [
+        "planner", "planner", "reviewer",
+    ]
     assert all("role=" not in line["html"] and "thinking" not in line["html"]
                and "narration" not in line["html"] for line in rendered["roleView"])
+    # Thinking content is tinted by role in role view (label stripped)
+    # and in raw view (label kept); narration content is not tinted.
+    assert rendered["roleView"][0]["html"] == \
+        '<span class="r-planner">make a plan</span>'
+    assert rendered["roleView"][2]["html"] == \
+        '<span class="r-reviewer">check the diff</span>'
+    assert "r-planner" not in rendered["roleView"][1]["html"]
+    raw_builder, raw_reviewer, raw_narration = rendered["rawThinking"]
+    assert raw_builder == '<span class="r-builder">thinking: wire it up</span>'
+    assert raw_reviewer.startswith('<span class="r-reviewer">thinking ')
+    assert '<span class="warn">WARN</span>' in raw_reviewer
+    assert 'model=<span class="model-c">x-1</span>' in raw_reviewer
+    assert '<span class="cost">cost_usd=0.01</span>' in raw_reviewer
+    assert '<span class="ref-c">#8</span>' in raw_reviewer
+    assert "&lt;b&gt;bold&lt;/b&gt;" in raw_reviewer
+    assert "r-planner" not in raw_narration
     assert rendered["blocks"] == [
         {"role": "planner", "className": "role-block r-planner",
          "label": "planner", "count": 2},

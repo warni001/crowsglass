@@ -128,15 +128,21 @@ function roleClass(role){return ROLE_CLASSES[role]||'';}
 function parseRoleLine(line,stripPrefix,roleHint){
   const match=/\brole=([^\s]+)/i.exec(line);
   const role=roleHint||(match&&match[1])||null;
+  const thinking=/\b(?:role=[^\s]+[ \t]+thinking|thinking[ \t]+role=[^\s]+)\b/i.test(line);
   let text=line;
-  if(stripPrefix)
+  if(stripPrefix){
     text=text.replace(/\brole=[^\s]+[ \t]+(?:thinking|narration)\b:?[ \t]*/gi,'');
+    text=text.replace(/\bthinking[ \t]+role=[^\s]+[ \t]*/gi,'');}
   text=text.replace(/[ \t]*\brole=[^\s]+/gi,'');
   if(match&&/^[ \t]*\brole=/.test(line))text=text.replace(/^[ \t]+/,'');
-  return {role,text};}
+  return {role,text,thinking};}
 function logItem(line,roleHint){
   const parsed=parseRoleLine(line,logView==='role',roleHint);
-  const html=fmt(parsed.text);
+  let html=fmt(parsed.text);
+  // Tint thinking content with its role color; inner WARN/model/ref/
+  // cost spans still override, and roleClass whitelists the class.
+  const tint=parsed.thinking?roleClass(parsed.role):'';
+  if(tint&&html)html='<span class="'+tint+'">'+html+'</span>';
   const body=html.replace(/<span class="ts-c">[^<]*<\/span> ?/,'');
   return {...parsed,html,key:JSON.stringify([parsed.role,body])};}
 function appendLogGroup(item){
